@@ -1,5 +1,12 @@
 # UBS MBA – LINE OA (MBA UBU Official, @489wqtrc)
 
+## ของจริงที่สร้างแล้ว (บัญชี paphawich.ka.68@ubu.ac.th)
+- Google Sheet "UBS MBA LINE – ฐานข้อมูล": https://docs.google.com/spreadsheets/d/1ilNtoVgWmHakUtCZY8ODx6ZTc4TKnHoLnIRPtZHBuJc/edit
+- Apps Script "UBS MBA LINE Bot" (ผูกกับชีต) — Web app v1 (Execute as me, Anyone):
+  https://script.google.com/macros/s/AKfycbzfI636R87FojaH3iyY02O2dQM-3aKwchVl2BkyBBeF7la-ng3kLcSiKu6iRHSQEX3Nbw/exec
+- GitHub: https://github.com/paphawichka68-lgtm/ubs-mba-line → Pages: https://paphawichka68-lgtm.github.io/ubs-mba-line/ (deploy อัตโนมัติเมื่อ push `liff/`)
+- เหลือ: Messaging API + LINE Login/LIFF (รอสิทธิ์แอดมิน OA), เนื้อหา Config/Programs/Contacts/FAQ
+
 ## อะไรอยู่ที่ไหน
 
 | ส่วน | อยู่ที่ | หน้าที่ |
@@ -9,7 +16,7 @@
 | ฐานข้อมูล | Google Sheet แท็บ Students / FAQ / Announcements / Contacts / Config / Log | เจ้าหน้าที่แก้ FAQ ลิงก์ เบอร์ติดต่อ ได้เองในชีต |
 | รูปถ่ายนักศึกษา | Google Drive โฟลเดอร์ "รูปถ่ายนักศึกษา (ห้ามแชร์)" | ไม่เปิดสาธารณะ (PDPA) |
 | หน้าเว็บยืนยันตัวตน + บัตร | `liff/` โฮสต์แบบ static (GitHub Pages) เปิดผ่าน LIFF | ฟอร์ม → OTP → บัตรนักศึกษา |
-| ตารางเรียน | Canva (Public view link) → ใส่ใน Config `SCHEDULE_URL` | |
+| ตารางเรียน | Canva (Public view link) → แท็บ **Programs** คอลัมน์ลิงก์ตารางเรียน แยก MBA ภาคปกติ / MBA โลจิสติกส์ (Config `SCHEDULE_URL` = สำรอง) | นักศึกษาที่ยืนยันแล้วได้ตารางของหลักสูตรตัวเอง |
 | คำร้อง/เอกสาร | Google Drive โฟลเดอร์ → Config `DOCUMENTS_URL` | |
 | ติดต่อเรา | Config `OFFICE_*` + แท็บ Contacts (ชื่อ, เบอร์, LINE ID ผู้ดูแล) | |
 
@@ -39,5 +46,5 @@
 - รูปถ่ายเก็บใน Drive แบบไม่แชร์ ส่งให้เฉพาะเจ้าของบัตรผ่าน API
 
 ## ทดสอบ
-- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (138 checks)
+- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (153 checks)
 - เปิด `liff/index.html?mock=1` (หรือ `?mock=verified`) ดูหน้าตาโดยไม่ต่อ LINE, รหัส OTP จำลอง = 123456
