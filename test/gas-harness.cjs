@@ -93,7 +93,7 @@ const hook = (events, key) => G.doPost({ postData: { contents: JSON.stringify({ 
 const textEv = (text, user = 'U_alice') => ({ type: 'message', replyToken: 'rt', source: { type: 'user', userId: user }, message: { type: 'text', text } });
 const lastReply = () => sent.line[sent.line.length - 1].body;
 const photo = 'data:image/jpeg;base64,' + Buffer.from('fakejpeg').toString('base64');
-const profile = { nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'บริหารธุรกิจมหาบัณฑิต (MBA)', cohort: '25', phone: '081-234-5678', consent: true };
+const profile = { nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'MBA โลจิสติกส์', cohort: '25', phone: '081-234-5678', consent: true };
 const codeFromMail = () => /: (\d{6})$/.exec(sent.mails[sent.mails.length - 1].subject)[1];
 let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
 
@@ -110,7 +110,7 @@ setCfg('SCHEDULE_URL', 'https://www.canva.com/design/x/view'); setCfg('DOCUMENTS
 // auth
 ok(api('status', {}, 'bad').error === 'auth', 'bad token rejected');
 let r = api('status');
-ok(r.ok && r.state === 'new' && r.domains[0] === 'ubu.ac.th' && r.programs.length === 1, 'status new');
+ok(r.ok && r.state === 'new' && r.domains[0] === 'ubu.ac.th' && r.programs.length === 2, 'status new (2 programs)');
 
 // email domain
 ok(api('requestOtp', { email: 'a@gmail.com' }).error === 'email_domain', 'gmail rejected');
@@ -133,7 +133,7 @@ const rows = G.readRows_('Students');
 ok(rows.length === 1 && rows[0].status === 'ยืนยันแล้ว' && rows[0].student_id === '6612345678' && rows[0].phone === '0812345678', 'row saved');
 ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile, photo }).error === 'otp_expired', 'otp single use');
 r = api('status');
-ok(r.state === 'verified' && r.card.nameTh === 'สมหญิง ใจดี', 'status verified');
+ok(r.state === 'verified' && r.card.nameTh === 'สมหญิง ใจดี' && r.card.programCode === 'MBA LOGISTICS', 'status verified');
 
 // second LINE account trying same student id / email
 verifyAs = { sub: 'U_bob', name: 'Bob' };
@@ -179,7 +179,15 @@ m = lastReply().messages[0];
 ok(m.contents.type === 'carousel' && m.contents.contents.length === 2, 'contact carousel');
 ok(JSON.stringify(m).includes('tel:045353000') && JSON.stringify(m).includes('https://line.me/ti/p/~mba.admin'), 'tel + line links');
 hook([textEv('ตารางเรียน')], props.WEBHOOK_KEY);
-ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('canva.com'), 'schedule link');
+ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('canva.com/design/x'), 'schedule fallback link');
+sheets.Programs._data[1][2] = 'https://www.canva.com/design/REGULAR/view';
+sheets.Programs._data[2][2] = 'https://www.canva.com/design/LOGI/view';
+hook([textEv('ตารางเรียน')], props.WEBHOOK_KEY);
+m = lastReply().messages[0];
+ok(m.contents.footer.contents[0].action.uri.includes('LOGI') && m.altText === 'ตารางเรียน MBA LOGISTICS', 'verified logistics student gets own schedule');
+hook([textEv('ตารางเรียน', 'U_new')], props.WEBHOOK_KEY);
+m = lastReply().messages[0];
+ok(m.contents.type === 'carousel' && m.contents.contents.length === 3, 'unverified gets program choices + verify bubble');
 hook([textEv('เอกสาร')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('drive.google.com'), 'documents link');
 hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
@@ -188,7 +196,7 @@ sheets.Announcements._data.push(['2026-12-01', 'ปฐมนิเทศ MBA', '
 hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.type === 'bubble', 'news bubble');
 hook([textEv('บัตรนักศึกษา')], props.WEBHOOK_KEY);
-ok(lastReply().messages[0].altText.includes('สมหญิง'), 'card via chat for verified user');
+ok(lastReply().messages[0].altText.includes('สมหญิง') && JSON.stringify(lastReply()).includes('บัตรประจำตัวนักศึกษา MBA LOGISTICS'), 'card via chat shows program');
 hook([textEv('บัตรนักศึกษา', 'U_new')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.footer.contents[0].action.uri === 'https://liff.line.me/1-abc', 'verify link for new user');
 

@@ -191,6 +191,7 @@
     $('cNameEn').textContent = c.nameEn || '';
     $('cSid').textContent = c.studentId;
     $('cProg').textContent = c.program;
+    $('cChip').textContent = c.programCode || 'MBA';
     $('cCohort').textContent = c.cohort;
     $('cCohortRow').classList.toggle('hide', !c.cohort);
     $('cNo').textContent = 'เลขบัตร ' + c.cardNo;
@@ -209,14 +210,14 @@
   /* ---------------- mock (เปิด index.html?mock=1 เพื่อดูหน้าตาโดยไม่ต้องต่อ LINE) ---------------- */
   function mockApi(action, d) {
     const wait = ms => new Promise(r => setTimeout(r, ms));
-    const base = { ok: true, domains: ['ubu.ac.th'], programs: ['บริหารธุรกิจมหาบัณฑิต (MBA)'], consent: 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น' };
-    const sample = { cardNo: 'MBA69-0001', nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'บริหารธุรกิจมหาบัณฑิต (MBA)', cohort: '25', email: 'somying.j@ubu.ac.th', phone: '0812345678', verifiedAt: '2026-12-02 15:04:00', photo: '' };
+    const base = { ok: true, domains: ['ubu.ac.th'], programs: ['MBA ภาคปกติ', 'MBA โลจิสติกส์'], consent: 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น' };
+    const sample = { cardNo: 'MBA69-0001', nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'MBA โลจิสติกส์', programCode: 'MBA LOGISTICS', cohort: '25', email: 'somying.j@ubu.ac.th', phone: '0812345678', verifiedAt: '2026-12-02 15:04:00', photo: '' };
     return wait(400).then(() => {
       if (action === 'status') return Object.assign(base, params.get('mock') === 'verified' ? { state: 'verified', card: sample } : { state: 'new' });
       if (action === 'requestOtp') return { ok: true, email: d.email, cooldown: 60 };
       if (action === 'verifyOtp') {
         if (d.code !== '123456') { const e = new Error('รหัสไม่ถูกต้อง (กรอกได้อีก 4 ครั้ง)'); e.code = 'otp_wrong'; throw e; }
-        return { ok: true, state: 'verified', card: Object.assign({}, sample, d.profile, { email: d.email, photo: d.photo }) };
+        return { ok: true, state: 'verified', card: Object.assign({}, sample, d.profile, { email: d.email, photo: d.photo, programCode: /โลจิส/.test(d.profile.program) ? 'MBA LOGISTICS' : 'MBA' }) };
       }
       return { ok: true };
     });

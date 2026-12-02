@@ -31,6 +31,8 @@ const TABLES = {
     ['line_user_id', 'LINE userId'], ['photo_file_id', 'photo_file_id'], ['note', 'หมายเหตุ']],
   FAQ: [['id', 'รหัส'], ['category', 'หมวด'], ['question', 'คำถาม'], ['answer', 'คำตอบ'], ['keywords', 'คำค้น (คั่นด้วย ,)'],
     ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
+  Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
+    ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
   Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
@@ -40,10 +42,10 @@ const TABLES = {
 const CONFIG_DEFAULTS = [
   ['ALLOWED_EMAIL_DOMAINS', 'ubu.ac.th', 'โดเมนอีเมลที่ใช้ยืนยันได้ (คั่นด้วย , ถ้ามีหลายโดเมน)'],
   ['STUDENT_ID_PATTERN', '^\\d{8,13}$', 'รูปแบบรหัสนักศึกษา (Regular expression)'],
-  ['PROGRAMS', 'บริหารธุรกิจมหาบัณฑิต (MBA)', 'ตัวเลือกหลักสูตร/แผน ให้นักศึกษาเลือก (คั่นด้วย ,)'],
+  ['PROGRAMS', 'บริหารธุรกิจมหาบัณฑิต (MBA)', 'สำรอง: ใช้เมื่อแท็บ Programs ว่าง (คั่นด้วย ,)'],
   ['LIFF_URL', '', 'ลิงก์หน้ายืนยันตัวตน เช่น https://liff.line.me/1234567890-AbCdEfGh'],
   ['LOGO_URL', '', 'ลิงก์รูปโลโก้ (https) ใช้ในข้อความบัตร'],
-  ['SCHEDULE_URL', '', 'ลิงก์ Canva ตารางเรียน (Public view link)'],
+  ['SCHEDULE_URL', '', 'ลิงก์ตารางเรียนรวม (ใช้เมื่อหลักสูตรนั้นไม่มีลิงก์ในแท็บ Programs)'],
   ['SCHEDULE_IMAGE_URL', '', '(ไม่บังคับ) ลิงก์รูปตารางเรียน .png/.jpg แบบ https เพื่อโชว์รูปในแชท'],
   ['DOCUMENTS_URL', '', 'ลิงก์ Google Drive โฟลเดอร์คำร้อง/เอกสาร'],
   ['NEWS_URL', '', '(ไม่บังคับ) ลิงก์หน้าประกาศ เช่น เพจ Facebook คณะ'],
@@ -134,12 +136,12 @@ function apiStatus_(user) {
   const cfg = getConfig_();
   const base = {
     ok: true, lineName: user.name,
-    domains: allowedDomains_(cfg), programs: list_(cfg.PROGRAMS), consent: str_(cfg.CONSENT_TEXT),
+    domains: allowedDomains_(cfg), programs: programs_(cfg).map(p => p.name), consent: str_(cfg.CONSENT_TEXT),
   };
   const st = studentByLine_(readRows_('Students'), user.userId);
   if (!st) return Object.assign(base, { state: 'new' });
   if (str_(st.status) === STATUS_REVOKED) return Object.assign(base, { state: 'revoked' });
-  return Object.assign(base, { state: 'verified', card: cardPayload_(st, true) });
+  return Object.assign(base, { state: 'verified', card: cardPayload_(st, true, cfg) });
 }
 
 function apiRequestOtp_(user, b) {
@@ -222,7 +224,7 @@ function apiVerifyOtp_(user, b) {
 
   log_('verified', user.userId, row.student_id + ' ' + row.email);
   try { push_(user.userId, [cardFlex_(row, cfg)]); } catch (err) { log_('push_error', user.userId, String(err)); }
-  return { ok: true, state: 'verified', card: cardPayload_(row, true) };
+  return { ok: true, state: 'verified', card: cardPayload_(row, true, cfg) };
 }
 
 function apiSendCard_(user) {
@@ -234,6 +236,20 @@ function apiSendCard_(user) {
   push_(user.userId, [cardFlex_(st, getConfig_())]);
   cache.put(k, '1', 30);
   return { ok: true };
+}
+
+/* ============================== programs ============================== */
+
+function programs_(cfg) {
+  const rows = readRows_('Programs').filter(r => truthy_(r.show) && str_(r.name)).map(r => ({
+    name: str_(r.name), code: str_(r.code) || 'MBA', scheduleUrl: str_(r.schedule_url), scheduleImage: str_(r.schedule_image), documentsUrl: str_(r.documents_url),
+  }));
+  if (rows.length) return rows;
+  return list_(cfg.PROGRAMS).map(n => ({ name: n, code: 'MBA', scheduleUrl: '', scheduleImage: '', documentsUrl: '' }));
+}
+
+function programOf_(cfg, name) {
+  return programs_(cfg).filter(p => p.name === str_(name))[0] || { name: str_(name), code: 'MBA', scheduleUrl: '', scheduleImage: '', documentsUrl: '' };
 }
 
 /* ============================= validation ============================= */
@@ -261,7 +277,7 @@ function validateProfile_(p, cfg) {
   let re;
   try { re = new RegExp(str_(cfg.STUDENT_ID_PATTERN) || '^\\d{8,13}$'); } catch (err) { re = /^\d{8,13}$/; }
   if (!re.test(out.studentId)) throw new UserError('student_id', 'รูปแบบรหัสนักศึกษาไม่ถูกต้อง');
-  const programs = list_(cfg.PROGRAMS);
+  const programs = programs_(cfg).map(p => p.name);
   if (programs.length && programs.indexOf(out.program) < 0) throw new UserError('program', 'กรุณาเลือกหลักสูตร');
   if (out.cohort.length > 30) throw new UserError('cohort', 'ข้อมูลรุ่นยาวเกินไป');
   if (out.phone && !/^\+?\d{9,15}$/.test(out.phone)) throw new UserError('phone', 'รูปแบบเบอร์โทรไม่ถูกต้อง');
@@ -326,7 +342,7 @@ function savePhoto_(dataUrl, studentId, oldId) {
   return file.getId();
 }
 
-function cardPayload_(st, withPhoto) {
+function cardPayload_(st, withPhoto, cfg) {
   let photo = '';
   if (withPhoto && str_(st.photo_file_id)) {
     try {
@@ -336,7 +352,7 @@ function cardPayload_(st, withPhoto) {
   }
   return {
     cardNo: str_(st.card_no), nameTh: str_(st.name_th), nameEn: str_(st.name_en), studentId: str_(st.student_id),
-    program: str_(st.program), cohort: str_(st.cohort), email: str_(st.email), phone: str_(st.phone),
+    program: str_(st.program), programCode: cfg ? programOf_(cfg, st.program).code : 'MBA', cohort: str_(st.cohort), email: str_(st.email), phone: str_(st.phone),
     verifiedAt: str_(st.verified_at), updatedAt: str_(st.updated_at), photo: photo,
   };
 }
@@ -345,9 +361,9 @@ function cardPayload_(st, withPhoto) {
 
 const ROUTES = [
   [/^(บัตรนักศึกษา|บัตรประจำตัวนักศึกษา|ยืนยันตัวตน|บัตรของฉัน)$/, (ev, cfg) => verifyOrCardMsg_(ev, cfg)],
-  [/^(ตารางเรียน|ตารางเรียน mba|ตารางสอน)$/i, (ev, cfg) => scheduleMsg_(cfg)],
+  [/^(ตารางเรียน|ตารางเรียน mba|ตารางสอน)$/i, (ev, cfg) => scheduleMsg_(ev, cfg)],
   [/^(ประกาศ|ประกาศคณะ|ประกาศคณะฯ|ข่าว)$/, (ev, cfg) => newsMsg_(cfg)],
-  [/^(เอกสาร|คำร้อง|บริการนักศึกษา|บริการนักศึกษา mba|แบบฟอร์ม)$/i, (ev, cfg) => [linkMsg_('บริการนักศึกษา MBA', 'คำร้อง / แบบฟอร์ม / เอกสารต่าง ๆ', cfg.DOCUMENTS_URL, 'เปิดโฟลเดอร์เอกสาร')]],
+  [/^(เอกสาร|คำร้อง|บริการนักศึกษา|บริการนักศึกษา mba|แบบฟอร์ม)$/i, (ev, cfg) => [linkMsg_('บริการนักศึกษา MBA', 'คำร้อง / แบบฟอร์ม / เอกสารต่าง ๆ', docsUrlFor_(ev, cfg), 'เปิดโฟลเดอร์เอกสาร')]],
   [/^(คำถามที่พบบ่อย|faq|คำถาม)$/i, (ev, cfg) => faqMenuMsg_(cfg)],
   [/^(ติดต่อเรา|ติดต่อ|contact|ติดต่อเจ้าหน้าที่)$/i, (ev, cfg) => contactMsg_(cfg)],
   [/^(เมนู|menu|help|ช่วยเหลือ)$/i, () => [helpMsg_()]],
@@ -462,11 +478,40 @@ function verifyOrCardMsg_(ev, cfg) {
   return [linkMsg_('ยืนยันตัวตนนักศึกษา', 'ยืนยันด้วยอีเมล @ubu.ac.th และแนบรูปถ่าย เพื่อรับบัตรประจำตัวนักศึกษา MBA ใน LINE', cfg.LIFF_URL, 'เริ่มยืนยันตัวตน')];
 }
 
-function scheduleMsg_(cfg) {
-  const msgs = [];
-  if (isUrl_(cfg.SCHEDULE_IMAGE_URL)) msgs.push({ type: 'image', originalContentUrl: str_(cfg.SCHEDULE_IMAGE_URL), previewImageUrl: str_(cfg.SCHEDULE_IMAGE_URL) });
-  msgs.push(linkMsg_('ตารางเรียน MBA', 'กดปุ่มด้านล่างเพื่อเปิดตารางเรียนล่าสุด', cfg.SCHEDULE_URL, 'ดูตารางเรียน'));
-  return msgs;
+function myStudent_(ev) {
+  const st = studentByLine_(readRows_('Students'), userOf_(ev));
+  return st && str_(st.status) === STATUS_OK ? st : null;
+}
+
+function docsUrlFor_(ev, cfg) {
+  const st = myStudent_(ev);
+  const p = st ? programOf_(cfg, st.program) : null;
+  return (p && isUrl_(p.documentsUrl)) ? p.documentsUrl : cfg.DOCUMENTS_URL;
+}
+
+// นักศึกษาที่ยืนยันแล้ว → ตารางของหลักสูตรตัวเอง, ยังไม่ยืนยัน → ให้เลือกหลักสูตร
+function scheduleMsg_(ev, cfg) {
+  const st = myStudent_(ev);
+  if (st) {
+    const p = programOf_(cfg, st.program);
+    const url = isUrl_(p.scheduleUrl) ? p.scheduleUrl : str_(cfg.SCHEDULE_URL);
+    const img = isUrl_(p.scheduleImage) ? p.scheduleImage : str_(cfg.SCHEDULE_IMAGE_URL);
+    const msgs = [];
+    if (isUrl_(img)) msgs.push({ type: 'image', originalContentUrl: img, previewImageUrl: img });
+    msgs.push(linkMsg_('ตารางเรียน ' + p.code, p.name, url, 'ดูตารางเรียน'));
+    return msgs;
+  }
+  const withLinks = programs_(cfg).filter(p => isUrl_(p.scheduleUrl));
+  if (!withLinks.length) return [linkMsg_('ตารางเรียน MBA', 'กดปุ่มด้านล่างเพื่อเปิดตารางเรียนล่าสุด', cfg.SCHEDULE_URL, 'ดูตารางเรียน')];
+  const bubbles = withLinks.slice(0, 11).map(p => ({
+    type: 'bubble', size: 'kilo',
+    body: box_('vertical', [txt_('ตารางเรียน', { size: 'xs', color: COLOR.gold, weight: 'bold' }), txt_(p.code, { weight: 'bold', size: 'lg', color: COLOR.navy }), txt_(p.name, { size: 'sm', color: COLOR.gray })], { spacing: 'xs', paddingAll: '16px' }),
+    footer: box_('vertical', [btn_('ดูตารางเรียน', p.scheduleUrl)], { paddingAll: '12px' }),
+  }));
+  if (isUrl_(cfg.LIFF_URL)) {
+    bubbles.push({ type: 'bubble', size: 'kilo', body: box_('vertical', [txt_('ยืนยันตัวตนแล้ว ระบบจะส่งตารางของหลักสูตรคุณให้อัตโนมัติ', { size: 'sm', color: COLOR.navy })], { paddingAll: '16px' }), footer: box_('vertical', [btn_('ยืนยันตัวตน', str_(cfg.LIFF_URL), { color: COLOR.gold })], { paddingAll: '12px' }) });
+  }
+  return [{ type: 'flex', altText: 'ตารางเรียน MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
 }
 
 function newsMsg_(cfg) {
@@ -531,7 +576,7 @@ function cardFlex_(st, cfg) {
   if (isUrl_(cfg.LOGO_URL)) head.push({ type: 'image', url: str_(cfg.LOGO_URL), size: 'xxs', aspectMode: 'fit', aspectRatio: '1:1', flex: 0 });
   head.push(box_('vertical', [
     txt_('UBON RATCHATHANI BUSINESS SCHOOL', { size: 'xxs', color: '#FFFFFF', weight: 'bold' }),
-    txt_('บัตรประจำตัวนักศึกษา MBA', { size: 'sm', color: COLOR.goldLight, weight: 'bold' }),
+    txt_('บัตรประจำตัวนักศึกษา ' + programOf_(cfg, st.program).code, { size: 'sm', color: COLOR.goldLight, weight: 'bold' }),
   ], { justifyContent: 'center' }));
   const body = [txt_(str_(st.name_th) || '-', { weight: 'bold', size: 'xl', color: COLOR.navy })];
   if (str_(st.name_en)) body.push(txt_(str_(st.name_en), { size: 'xs', color: COLOR.gray }));
@@ -711,7 +756,7 @@ function setup() {
   st.getRange('E:E').setNumberFormat('@');
   st.getRange('I:I').setNumberFormat('@');
   st.getRange('B2:B').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList([STATUS_OK, STATUS_REVOKED], true).build());
-  ['FAQ', 'Announcements', 'Contacts'].forEach(n => {
+  ['FAQ', 'Announcements', 'Contacts', 'Programs'].forEach(n => {
     const sh = ss.getSheetByName(n);
     const col = TABLES[n].findIndex(p => p[0] === 'show') + 1;
     sh.getRange(2, col, 200, 1).insertCheckboxes();
@@ -734,6 +779,12 @@ function seed_(name, sh) {
   } else if (name === 'FAQ') {
     sh.getRange(2, 1, FAQ_SEED.length, 8).setValues(FAQ_SEED.map((r, i) => ['q' + (i + 1)].concat(r)));
     sh.setColumnWidth(3, 280); sh.setColumnWidth(4, 420); sh.setColumnWidth(5, 220);
+  } else if (name === 'Programs') {
+    sh.getRange(2, 1, 2, 6).setValues([
+      ['MBA ภาคปกติ', 'MBA', '', '', '', true],
+      ['MBA โลจิสติกส์', 'MBA LOGISTICS', '', '', '', true],
+    ]);
+    sh.setColumnWidth(1, 260); sh.setColumnWidth(3, 320);
   } else if (name === 'Contacts') {
     sh.getRange(2, 1, 1, 6).setValues([['(ชื่อผู้ดูแล MBA)', 'เจ้าหน้าที่หลักสูตร MBA', '', '', '', false]]);
   }
@@ -759,7 +810,8 @@ function checkSetup() {
   } else ok(false, 'Script property CHANNEL_ACCESS_TOKEN');
   const cfg = getConfig_();
   ok(isUrl_(cfg.LIFF_URL), 'Config: LIFF_URL');
-  ok(isUrl_(cfg.SCHEDULE_URL), 'Config: SCHEDULE_URL (Canva ตารางเรียน)');
+  const progs = programs_(cfg);
+  progs.forEach(p => ok(isUrl_(p.scheduleUrl) || isUrl_(cfg.SCHEDULE_URL), 'ตารางเรียน: ' + p.name));
   ok(isUrl_(cfg.DOCUMENTS_URL), 'Config: DOCUMENTS_URL (Google Drive เอกสาร)');
   lines.push('อีเมลส่งได้อีกวันนี้: ' + MailApp.getRemainingDailyQuota() + ' ฉบับ');
   lines.push('Webhook URL (ใส่ใน LINE Developers): ' + webhookUrl_());
