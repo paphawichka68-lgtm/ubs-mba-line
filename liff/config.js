@@ -3,5 +3,5 @@
 //  API_URL  = Web app URL ของ Google Apps Script (ลงท้าย /exec)
 window.APP_CONFIG = {
   LIFF_ID: 'YOUR_LIFF_ID',
-  API_URL: 'https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec',
+  API_URL: 'https://script.google.com/macros/s/AKfycbzfI636R87FojaH3iyY02O2dQM-3aKwchVl2BkyBBeF7la-ng3kLcSiKu6iRHSQEX3Nbw/exec',
 };
