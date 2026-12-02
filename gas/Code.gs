@@ -1,0 +1,781 @@
+/**
+ * UBS MBA – LINE Official Account backend (Google Apps Script)
+ * ------------------------------------------------------------------
+ * วางไฟล์นี้ใน Apps Script ของ Google Sheet ฐานข้อมูล แล้วรัน setup() ครั้งแรก
+ *
+ * 1) API ให้หน้าเว็บ LIFF (ยืนยันตัวตน):
+ *      status → requestOtp (ส่งรหัส 6 หลักไปอีเมล @ubu.ac.th) → verifyOtp (บันทึกข้อมูล+รูป, ออกเลขบัตร, ส่งบัตรเข้าแชท)
+ * 2) Webhook ของ LINE (แชทบอท):
+ *      บัตรนักศึกษา / ตารางเรียน / ประกาศคณะฯ / เอกสาร / คำถามที่พบบ่อย / ติดต่อเรา + ตอบ FAQ ตามคำค้น
+ *
+ * ข้อมูลอยู่ในชีตนี้ (Students, FAQ, Announcements, Contacts, Config, Log) รูปถ่ายอยู่ในโฟลเดอร์ Drive ที่ไม่แชร์สาธารณะ
+ * ค่าลับเก็บใน Project Settings → Script properties: CHANNEL_ACCESS_TOKEN, LOGIN_CHANNEL_ID
+ */
+
+const TZ = 'Asia/Bangkok';
+const STATUS_OK = 'ยืนยันแล้ว';
+const STATUS_REVOKED = 'ระงับ';
+const OTP_TTL_MS = 10 * 60 * 1000;
+const OTP_COOLDOWN_MS = 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_MAX_PER_DAY = 8;
+const PHOTO_MAX_BYTES = 3 * 1024 * 1024;
+const COLOR = { navy: '#0A1F5C', blue: '#1A3FA8', gold: '#D9A93C', goldLight: '#F3CF6E', gray: '#5B6B8C', green: '#1E8E3E', bg: '#F4F7FD' };
+
+// [key ที่โค้ดใช้, หัวคอลัมน์ภาษาไทยในชีต]
+const TABLES = {
+  Students: [
+    ['card_no', 'เลขบัตร'], ['status', 'สถานะ'], ['name_th', 'ชื่อ-นามสกุล'], ['name_en', 'ชื่อ (อังกฤษ)'],
+    ['student_id', 'รหัสนักศึกษา'], ['program', 'หลักสูตร'], ['cohort', 'รุ่น'], ['email', 'อีเมล'], ['phone', 'เบอร์โทร'],
+    ['photo_link', 'รูปถ่าย'], ['verified_at', 'ยืนยันครั้งแรก'], ['updated_at', 'แก้ไขล่าสุด'], ['line_name', 'ชื่อ LINE'],
+    ['line_user_id', 'LINE userId'], ['photo_file_id', 'photo_file_id'], ['note', 'หมายเหตุ']],
+  FAQ: [['id', 'รหัส'], ['category', 'หมวด'], ['question', 'คำถาม'], ['answer', 'คำตอบ'], ['keywords', 'คำค้น (คั่นด้วย ,)'],
+    ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
+  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง']],
+  Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
+  Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
+  Log: [['time', 'เวลา'], ['type', 'ประเภท'], ['user', 'LINE userId'], ['detail', 'รายละเอียด']],
+};
+
+const CONFIG_DEFAULTS = [
+  ['ALLOWED_EMAIL_DOMAINS', 'ubu.ac.th', 'โดเมนอีเมลที่ใช้ยืนยันได้ (คั่นด้วย , ถ้ามีหลายโดเมน)'],
+  ['STUDENT_ID_PATTERN', '^\\d{8,13}$', 'รูปแบบรหัสนักศึกษา (Regular expression)'],
+  ['PROGRAMS', 'บริหารธุรกิจมหาบัณฑิต (MBA)', 'ตัวเลือกหลักสูตร/แผน ให้นักศึกษาเลือก (คั่นด้วย ,)'],
+  ['LIFF_URL', '', 'ลิงก์หน้ายืนยันตัวตน เช่น https://liff.line.me/1234567890-AbCdEfGh'],
+  ['LOGO_URL', '', 'ลิงก์รูปโลโก้ (https) ใช้ในข้อความบัตร'],
+  ['SCHEDULE_URL', '', 'ลิงก์ Canva ตารางเรียน (Public view link)'],
+  ['SCHEDULE_IMAGE_URL', '', '(ไม่บังคับ) ลิงก์รูปตารางเรียน .png/.jpg แบบ https เพื่อโชว์รูปในแชท'],
+  ['DOCUMENTS_URL', '', 'ลิงก์ Google Drive โฟลเดอร์คำร้อง/เอกสาร'],
+  ['NEWS_URL', '', '(ไม่บังคับ) ลิงก์หน้าประกาศ เช่น เพจ Facebook คณะ'],
+  ['OFFICE_NAME', 'สำนักงานหลักสูตร MBA คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี', 'ชื่อสำนักงานในข้อความติดต่อเรา'],
+  ['OFFICE_PLACE', '', 'สถานที่ติดต่อ เช่น อาคาร/ห้อง'],
+  ['OFFICE_HOURS', '', 'เวลาทำการ'],
+  ['OFFICE_PHONE', '', 'เบอร์โทรสำนักงาน'],
+  ['OFFICE_EMAIL', '', 'อีเมลสำนักงาน'],
+  ['OFFICE_MAP_URL', '', 'ลิงก์ Google Maps'],
+  ['MAIL_SENDER_NAME', 'UBS MBA', 'ชื่อผู้ส่งอีเมลรหัสยืนยัน'],
+  ['FALLBACK_REPLY', 'TRUE', 'TRUE = ตอบอัตโนมัติเมื่อไม่พบคำตอบ (ไม่เกิน 1 ครั้ง/6 ชม./คน)'],
+  ['CONSENT_TEXT', 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น', 'ข้อความขอความยินยอม (PDPA) บนหน้ายืนยันตัวตน'],
+];
+
+const FAQ_SEED = [
+  ['การใช้งาน LINE', 'ยืนยันตัวตนนักศึกษาทำอย่างไร', 'กดเมนู "บัตรประจำตัวนักศึกษา" → กรอกชื่อ รหัสนักศึกษา และอีเมล @ubu.ac.th → แนบรูปถ่าย → กรอกรหัส 6 หลักที่ส่งไปทางอีเมล เมื่อสำเร็จระบบจะส่งบัตรนักศึกษาเข้าแชทนี้ทันที', 'ยืนยันตัวตน,วิธียืนยัน,ทำบัตร,บัตรนักศึกษาทำยังไง', '', true, 1],
+  ['การใช้งาน LINE', 'ไม่ได้รับรหัสยืนยันทางอีเมล', 'ตรวจในโฟลเดอร์ Junk/Spam ของอีเมล @ubu.ac.th และตรวจว่าพิมพ์อีเมลถูกต้อง รอประมาณ 1 นาทีแล้วกด "ส่งรหัสอีกครั้ง" (รหัสมีอายุ 10 นาที) หากยังไม่ได้รับ กรุณาติดต่อเจ้าหน้าที่', 'ไม่ได้รับรหัส,otp,รหัสยืนยัน,ไม่ได้รับอีเมล', '', true, 2],
+  ['การใช้งาน LINE', 'ใช้อีเมลส่วนตัว (Gmail/Hotmail) ยืนยันได้ไหม', 'ไม่ได้ ระบบรับเฉพาะอีเมลของมหาวิทยาลัยที่ลงท้ายด้วย @ubu.ac.th เพื่อยืนยันว่าเป็นนักศึกษาจริง', 'gmail,hotmail,อีเมลส่วนตัว', '', true, 3],
+  ['การใช้งาน LINE', 'เปลี่ยนบัญชี LINE ใหม่ ต้องทำอย่างไร', 'ถ้ายังใช้บัญชี LINE เดิม (ย้ายเครื่อง) บัตรยังอยู่ หากสมัครบัญชี LINE ใหม่ กรุณาแจ้งเจ้าหน้าที่ให้ระงับบัตรเดิมก่อน แล้วยืนยันตัวตนใหม่', 'เปลี่ยนเครื่อง,บัญชีใหม่,ไลน์ใหม่,line ใหม่', '', true, 4],
+  ['การเรียน', 'ดูตารางเรียนได้ที่ไหน', 'กดเมนู "ตารางเรียน MBA" ด้านล่างแชท หรือพิมพ์คำว่า ตารางเรียน', 'ตารางสอน,เรียนวันไหน,ตารางเรียนอยู่ไหน', '', true, 5],
+  ['เอกสารและคำร้อง', 'ดาวน์โหลดแบบฟอร์มคำร้องได้ที่ไหน', 'กดเมนู "บริการนักศึกษา MBA" เพื่อเปิดโฟลเดอร์เอกสารและแบบฟอร์มคำร้อง', 'คำร้อง,แบบฟอร์ม,ฟอร์ม', '', true, 6],
+  ['การเรียน', 'ค่าธรรมเนียมการศึกษาและการชำระเงิน', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'ค่าเทอม,ค่าธรรมเนียม,ชำระเงิน,จ่ายเงิน', '', false, 7],
+  ['การเรียน', 'การสอบประมวลความรู้ / การค้นคว้าอิสระ (IS)', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'สอบประมวล,comprehensive,การค้นคว้าอิสระ', '', false, 8],
+  ['การเรียน', 'การลงทะเบียนเรียนและเพิ่ม-ถอนรายวิชา', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'ลงทะเบียนเรียน,เพิ่มถอน,ถอนวิชา', '', false, 9],
+];
+
+class UserError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+
+/* ============================ entry points ============================ */
+
+function doGet() {
+  return json_({ ok: true, service: 'UBS MBA LINE' });
+}
+
+function doPost(e) {
+  let body;
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
+  catch (err) { return json_({ ok: false, error: 'bad_json' }); }
+
+  if (Array.isArray(body.events)) { // LINE webhook
+    const key = (e.parameter && e.parameter.key) || '';
+    if (!key || key !== prop_('WEBHOOK_KEY')) return json_({ ok: false });
+    try { handleWebhook_(body.events); } catch (err) { log_('webhook_error', '', String(err && err.stack || err)); }
+    return json_({ ok: true });
+  }
+
+  try {
+    return json_(handleApi_(body));
+  } catch (err) {
+    if (err instanceof UserError) return json_({ ok: false, error: err.code, message: err.message });
+    log_('api_error', '', String(err && err.stack || err));
+    return json_({ ok: false, error: 'server', message: 'ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้ง' });
+  }
+}
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ================================ API ================================= */
+
+function handleApi_(b) {
+  const user = verifyIdToken_(b.idToken);
+  switch (b.action) {
+    case 'status': return apiStatus_(user);
+    case 'requestOtp': return apiRequestOtp_(user, b);
+    case 'verifyOtp': return apiVerifyOtp_(user, b);
+    case 'sendCard': return apiSendCard_(user);
+    default: throw new UserError('bad_action', 'คำสั่งไม่ถูกต้อง');
+  }
+}
+
+function verifyIdToken_(idToken) {
+  if (!idToken) throw new UserError('auth', 'กรุณาเปิดหน้านี้ผ่านแอป LINE');
+  const res = UrlFetchApp.fetch('https://api.line.me/oauth2/v2.1/verify', {
+    method: 'post', muteHttpExceptions: true,
+    payload: { id_token: idToken, client_id: prop_('LOGIN_CHANNEL_ID') },
+  });
+  let data = {};
+  try { data = JSON.parse(res.getContentText()); } catch (err) { /* ignore */ }
+  if (res.getResponseCode() !== 200 || !data.sub) throw new UserError('auth', 'เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่จากเมนู');
+  return { userId: data.sub, name: data.name || '' };
+}
+
+function apiStatus_(user) {
+  const cfg = getConfig_();
+  const base = {
+    ok: true, lineName: user.name,
+    domains: allowedDomains_(cfg), programs: list_(cfg.PROGRAMS), consent: str_(cfg.CONSENT_TEXT),
+  };
+  const st = studentByLine_(readRows_('Students'), user.userId);
+  if (!st) return Object.assign(base, { state: 'new' });
+  if (str_(st.status) === STATUS_REVOKED) return Object.assign(base, { state: 'revoked' });
+  return Object.assign(base, { state: 'verified', card: cardPayload_(st, true) });
+}
+
+function apiRequestOtp_(user, b) {
+  const cfg = getConfig_();
+  const email = normEmail_(b.email);
+  assertEmail_(email, cfg);
+
+  const rows = readRows_('Students');
+  const mine = studentByLine_(rows, user.userId);
+  if (mine && str_(mine.status) === STATUS_REVOKED) throw new UserError('revoked', 'บัญชีนี้ถูกระงับ กรุณาติดต่อเจ้าหน้าที่ MBA');
+  if (takenBy_(rows, 'email', email, user.userId)) throw new UserError('email_taken', 'อีเมลนี้ถูกใช้ยืนยันกับบัญชี LINE อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่ MBA');
+
+  const cache = CacheService.getScriptCache();
+  const key = 'otp:' + user.userId;
+  const now = Date.now();
+  const prev = cacheJson_(cache, key);
+  if (prev && now - prev.sentAt < OTP_COOLDOWN_MS) {
+    throw new UserError('cooldown', 'กรุณารอ ' + Math.ceil((OTP_COOLDOWN_MS - (now - prev.sentAt)) / 1000) + ' วินาที แล้วขอรหัสใหม่');
+  }
+  const dayKey = 'otpday:' + user.userId + ':' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
+  const count = Number(cache.get(dayKey) || 0);
+  if (count >= OTP_MAX_PER_DAY) throw new UserError('limit', 'ขอรหัสเกินจำนวนที่กำหนดในวันนี้ กรุณาลองใหม่พรุ่งนี้หรือติดต่อเจ้าหน้าที่');
+  if (MailApp.getRemainingDailyQuota() < 1) throw new UserError('mail_quota', 'ระบบส่งอีเมลครบโควตาวันนี้แล้ว กรุณาลองใหม่พรุ่งนี้');
+
+  const code = otpCode_();
+  cache.put(key, JSON.stringify({ email: email, hash: otpHash_(code, user.userId, email), exp: now + OTP_TTL_MS, attempts: 0, sentAt: now }), 20 * 60);
+  cache.put(dayKey, String(count + 1), 24 * 60 * 60);
+  sendOtpMail_(email, code, cfg);
+  log_('otp_sent', user.userId, email);
+  return { ok: true, email: email, expiresIn: OTP_TTL_MS / 1000, cooldown: OTP_COOLDOWN_MS / 1000 };
+}
+
+function apiVerifyOtp_(user, b) {
+  const cfg = getConfig_();
+  const cache = CacheService.getScriptCache();
+  const key = 'otp:' + user.userId;
+  const email = normEmail_(b.email);
+  const profile = validateProfile_(b.profile || {}, cfg);
+
+  let row;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const rec = cacheJson_(cache, key);
+    if (!rec || Date.now() > rec.exp) { cache.remove(key); throw new UserError('otp_expired', 'รหัสหมดอายุ กรุณากด "ส่งรหัสอีกครั้ง"'); }
+    if (rec.email !== email) throw new UserError('otp_email', 'อีเมลไม่ตรงกับที่ขอรหัส กรุณาขอรหัสใหม่');
+    if (rec.attempts >= OTP_MAX_ATTEMPTS) { cache.remove(key); throw new UserError('otp_locked', 'กรอกรหัสผิดเกินกำหนด กรุณาขอรหัสใหม่'); }
+    const code = String(b.code || '').replace(/\D/g, '');
+    if (otpHash_(code, user.userId, email) !== rec.hash) {
+      rec.attempts++;
+      cache.put(key, JSON.stringify(rec), 20 * 60);
+      const left = OTP_MAX_ATTEMPTS - rec.attempts;
+      throw new UserError('otp_wrong', left > 0 ? 'รหัสไม่ถูกต้อง (กรอกได้อีก ' + left + ' ครั้ง)' : 'รหัสไม่ถูกต้อง กรุณาขอรหัสใหม่');
+    }
+
+    const rows = readRows_('Students');
+    const mine = studentByLine_(rows, user.userId);
+    if (mine && str_(mine.status) === STATUS_REVOKED) throw new UserError('revoked', 'บัญชีนี้ถูกระงับ กรุณาติดต่อเจ้าหน้าที่ MBA');
+    if (takenBy_(rows, 'student_id', profile.studentId, user.userId)) throw new UserError('sid_taken', 'รหัสนักศึกษานี้ถูกใช้ยืนยันกับบัญชี LINE อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่ MBA');
+    if (takenBy_(rows, 'email', email, user.userId)) throw new UserError('email_taken', 'อีเมลนี้ถูกใช้ยืนยันกับบัญชี LINE อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่ MBA');
+
+    let photoId = mine ? str_(mine.photo_file_id) : '';
+    if (b.photo) photoId = savePhoto_(b.photo, profile.studentId, photoId);
+    if (!photoId) throw new UserError('photo', 'กรุณาแนบรูปถ่าย');
+
+    const now = nowStr_();
+    row = Object.assign({}, mine || {}, {
+      card_no: mine && str_(mine.card_no) ? str_(mine.card_no) : nextCardNo_(),
+      status: STATUS_OK, name_th: profile.nameTh, name_en: profile.nameEn, student_id: profile.studentId,
+      program: profile.program, cohort: profile.cohort, email: email, phone: profile.phone,
+      photo_file_id: photoId, photo_link: 'https://drive.google.com/file/d/' + photoId + '/view',
+      verified_at: mine && mine.verified_at ? mine.verified_at : now, updated_at: now,
+      line_name: user.name, line_user_id: user.userId,
+    });
+    writeRow_('Students', row, mine ? mine._row : 0);
+    cache.remove(key);
+  } finally {
+    lock.releaseLock();
+  }
+
+  log_('verified', user.userId, row.student_id + ' ' + row.email);
+  try { push_(user.userId, [cardFlex_(row, cfg)]); } catch (err) { log_('push_error', user.userId, String(err)); }
+  return { ok: true, state: 'verified', card: cardPayload_(row, true) };
+}
+
+function apiSendCard_(user) {
+  const cache = CacheService.getScriptCache();
+  const k = 'sendcard:' + user.userId;
+  if (cache.get(k)) throw new UserError('cooldown', 'ส่งบัตรเข้าแชทแล้ว กรุณารอสักครู่');
+  const st = studentByLine_(readRows_('Students'), user.userId);
+  if (!st || str_(st.status) !== STATUS_OK) throw new UserError('not_verified', 'ยังไม่ได้ยืนยันตัวตน');
+  push_(user.userId, [cardFlex_(st, getConfig_())]);
+  cache.put(k, '1', 30);
+  return { ok: true };
+}
+
+/* ============================= validation ============================= */
+
+function normEmail_(v) { return String(v || '').trim().toLowerCase(); }
+
+function allowedDomains_(cfg) { return list_(cfg.ALLOWED_EMAIL_DOMAINS || 'ubu.ac.th').map(d => d.toLowerCase().replace(/^@/, '')); }
+
+function assertEmail_(email, cfg) {
+  const m = /^([a-z0-9._%+-]+)@([a-z0-9.-]+)$/.exec(email);
+  const domains = allowedDomains_(cfg);
+  if (!m || domains.indexOf(m[2]) < 0) {
+    throw new UserError('email_domain', 'กรุณาใช้อีเมลของมหาวิทยาลัยที่ลงท้ายด้วย @' + domains.join(' หรือ @') + ' เท่านั้น');
+  }
+}
+
+function validateProfile_(p, cfg) {
+  const clean = v => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const out = {
+    nameTh: clean(p.nameTh), nameEn: clean(p.nameEn), studentId: clean(p.studentId).replace(/\s/g, ''),
+    program: clean(p.program), cohort: clean(p.cohort), phone: clean(p.phone).replace(/[^\d+]/g, ''),
+  };
+  if (out.nameTh.length < 3 || out.nameTh.length > 100) throw new UserError('name', 'กรุณากรอกชื่อ-นามสกุล');
+  if (out.nameEn.length > 100 || /[^A-Za-z .'-]/.test(out.nameEn)) throw new UserError('name_en', 'ชื่อภาษาอังกฤษใช้ได้เฉพาะตัวอักษรอังกฤษ');
+  let re;
+  try { re = new RegExp(str_(cfg.STUDENT_ID_PATTERN) || '^\\d{8,13}$'); } catch (err) { re = /^\d{8,13}$/; }
+  if (!re.test(out.studentId)) throw new UserError('student_id', 'รูปแบบรหัสนักศึกษาไม่ถูกต้อง');
+  const programs = list_(cfg.PROGRAMS);
+  if (programs.length && programs.indexOf(out.program) < 0) throw new UserError('program', 'กรุณาเลือกหลักสูตร');
+  if (out.cohort.length > 30) throw new UserError('cohort', 'ข้อมูลรุ่นยาวเกินไป');
+  if (out.phone && !/^\+?\d{9,15}$/.test(out.phone)) throw new UserError('phone', 'รูปแบบเบอร์โทรไม่ถูกต้อง');
+  if (p.consent !== true) throw new UserError('consent', 'กรุณายอมรับเงื่อนไขการใช้ข้อมูลส่วนบุคคล');
+  return out;
+}
+
+/* =============================== OTP ================================== */
+
+function otpCode_() {
+  const hex = Utilities.getUuid().replace(/-/g, '').slice(0, 12);
+  return String(parseInt(hex, 16) % 1000000).padStart(6, '0');
+}
+
+function otpHash_(code, userId, email) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, [code, userId, email, prop_('OTP_SALT')].join('|'), Utilities.Charset.UTF_8));
+}
+
+function sendOtpMail_(email, code, cfg) {
+  const html =
+    '<div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;border:1px solid #e3e8f4;border-radius:12px;overflow:hidden">' +
+    '<div style="background:#0A1F5C;color:#fff;padding:16px 20px"><b>UBS MBA</b> · คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี</div>' +
+    '<div style="padding:20px;color:#0A1F5C"><p>รหัสยืนยันตัวตนสำหรับเชื่อมบัญชี LINE กับระบบนักศึกษา MBA ของคุณคือ</p>' +
+    '<div style="font-size:34px;font-weight:bold;letter-spacing:8px;background:#F4F7FD;border:2px solid #D9A93C;border-radius:10px;text-align:center;padding:12px">' + code + '</div>' +
+    '<p style="color:#5B6B8C;font-size:13px">รหัสมีอายุ 10 นาที ห้ามแจ้งรหัสนี้กับผู้อื่น หากคุณไม่ได้ทำรายการนี้ ให้เพิกเฉยอีเมลฉบับนี้</p></div></div>';
+  MailApp.sendEmail({
+    to: email, name: str_(cfg.MAIL_SENDER_NAME) || 'UBS MBA',
+    subject: 'รหัสยืนยันตัวตน UBS MBA: ' + code,
+    body: 'รหัสยืนยันตัวตน UBS MBA ของคุณคือ ' + code + ' (มีอายุ 10 นาที) หากคุณไม่ได้ทำรายการนี้ ให้เพิกเฉยอีเมลฉบับนี้',
+    htmlBody: html,
+  });
+}
+
+/* ============================== students ============================== */
+
+function studentByLine_(rows, userId) {
+  return rows.filter(r => str_(r.line_user_id) === userId)[0] || null;
+}
+
+// แถวอื่น (บัญชี LINE อื่น) ที่ยังไม่ถูกระงับ และใช้ค่านี้อยู่
+function takenBy_(rows, field, value, userId) {
+  const v = String(value).toLowerCase();
+  return rows.some(r => str_(r.line_user_id) !== userId && str_(r.status) !== STATUS_REVOKED && str_(r[field]).toLowerCase() === v);
+}
+
+function nextCardNo_() {
+  const seq = Number(prop_('CARD_SEQ') || 0) + 1;
+  PropertiesService.getScriptProperties().setProperty('CARD_SEQ', String(seq));
+  const be = (Number(Utilities.formatDate(new Date(), TZ, 'yyyy')) + 543) % 100;
+  return 'MBA' + be + '-' + String(seq).padStart(4, '0');
+}
+
+function savePhoto_(dataUrl, studentId, oldId) {
+  const m = /^data:(image\/(?:jpeg|png));base64,(.+)$/.exec(String(dataUrl));
+  if (!m) throw new UserError('photo', 'ไฟล์รูปไม่ถูกต้อง (รองรับ JPG/PNG)');
+  const bytes = Utilities.base64Decode(m[2]);
+  if (bytes.length > PHOTO_MAX_BYTES) throw new UserError('photo', 'รูปมีขนาดใหญ่เกิน 3 MB');
+  const ext = m[1] === 'image/png' ? 'png' : 'jpg';
+  const name = studentId + '_' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss') + '.' + ext;
+  const file = DriveApp.getFolderById(prop_('PHOTO_FOLDER_ID')).createFile(Utilities.newBlob(bytes, m[1], name));
+  if (oldId) { try { DriveApp.getFileById(oldId).setTrashed(true); } catch (err) { /* ไฟล์เดิมหายไปแล้ว */ } }
+  return file.getId();
+}
+
+function cardPayload_(st, withPhoto) {
+  let photo = '';
+  if (withPhoto && str_(st.photo_file_id)) {
+    try {
+      const blob = DriveApp.getFileById(str_(st.photo_file_id)).getBlob();
+      photo = 'data:' + blob.getContentType() + ';base64,' + Utilities.base64Encode(blob.getBytes());
+    } catch (err) { photo = ''; }
+  }
+  return {
+    cardNo: str_(st.card_no), nameTh: str_(st.name_th), nameEn: str_(st.name_en), studentId: str_(st.student_id),
+    program: str_(st.program), cohort: str_(st.cohort), email: str_(st.email), phone: str_(st.phone),
+    verifiedAt: str_(st.verified_at), updatedAt: str_(st.updated_at), photo: photo,
+  };
+}
+
+/* ============================== webhook =============================== */
+
+const ROUTES = [
+  [/^(บัตรนักศึกษา|บัตรประจำตัวนักศึกษา|ยืนยันตัวตน|บัตรของฉัน)$/, (ev, cfg) => verifyOrCardMsg_(ev, cfg)],
+  [/^(ตารางเรียน|ตารางเรียน mba|ตารางสอน)$/i, (ev, cfg) => scheduleMsg_(cfg)],
+  [/^(ประกาศ|ประกาศคณะ|ประกาศคณะฯ|ข่าว)$/, (ev, cfg) => newsMsg_(cfg)],
+  [/^(เอกสาร|คำร้อง|บริการนักศึกษา|บริการนักศึกษา mba|แบบฟอร์ม)$/i, (ev, cfg) => [linkMsg_('บริการนักศึกษา MBA', 'คำร้อง / แบบฟอร์ม / เอกสารต่าง ๆ', cfg.DOCUMENTS_URL, 'เปิดโฟลเดอร์เอกสาร')]],
+  [/^(คำถามที่พบบ่อย|faq|คำถาม)$/i, (ev, cfg) => faqMenuMsg_(cfg)],
+  [/^(ติดต่อเรา|ติดต่อ|contact|ติดต่อเจ้าหน้าที่)$/i, (ev, cfg) => contactMsg_(cfg)],
+  [/^(เมนู|menu|help|ช่วยเหลือ)$/i, () => [helpMsg_()]],
+];
+
+function handleWebhook_(events) {
+  if (!events.length) return;
+  const cfg = getConfig_();
+  events.forEach(ev => {
+    try {
+      if (ev.type === 'message' && ev.message && ev.message.type === 'text') onText_(ev, cfg);
+      else if (ev.type === 'postback') onPostback_(ev, cfg);
+    } catch (err) {
+      log_('event_error', userOf_(ev), String(err && err.stack || err));
+    }
+  });
+}
+
+function onText_(ev, cfg) {
+  const text = String(ev.message.text || '').replace(/\s+/g, ' ').trim();
+  const t = text.toLowerCase();
+  for (let i = 0; i < ROUTES.length; i++) {
+    if (ROUTES[i][0].test(t)) return reply_(ev.replyToken, ROUTES[i][1](ev, cfg));
+  }
+  const hit = faqMatch_(t);
+  if (hit) return reply_(ev.replyToken, [faqAnswerMsg_(hit)]);
+  if (truthy_(cfg.FALLBACK_REPLY) && ev.source && ev.source.type === 'user') {
+    const cache = CacheService.getScriptCache();
+    const k = 'fallback:' + ev.source.userId;
+    if (!cache.get(k)) {
+      cache.put(k, '1', 6 * 60 * 60);
+      reply_(ev.replyToken, [helpMsg_('ขอบคุณที่ติดต่อ UBS MBA 🙏 เจ้าหน้าที่จะตอบกลับในเวลาทำการ ระหว่างนี้เลือกเมนูด้านล่างได้เลย')]);
+    }
+  }
+}
+
+function onPostback_(ev, cfg) {
+  const data = String(ev.postback && ev.postback.data || '');
+  if (data.indexOf('faq:') === 0) {
+    const id = data.slice(4);
+    const hit = faqRows_().filter(r => r.id === id)[0];
+    return reply_(ev.replyToken, [hit ? faqAnswerMsg_(hit) : textMsg_('ไม่พบคำถามนี้แล้ว ลองกด "คำถามที่พบบ่อย" อีกครั้ง')]);
+  }
+  if (data === 'faq') return reply_(ev.replyToken, faqMenuMsg_(cfg));
+  if (data === 'contact') return reply_(ev.replyToken, contactMsg_(cfg));
+}
+
+function userOf_(ev) { return ev && ev.source && ev.source.userId || ''; }
+
+/* ---------------------------- FAQ ---------------------------- */
+
+function faqRows_() {
+  return readRows_('FAQ')
+    .filter(r => truthy_(r.show) && str_(r.question) && str_(r.answer))
+    .map(r => Object.assign(r, { id: str_(r.id) || 'r' + r._row }))
+    .sort((a, b) => (Number(a.order) || 999) - (Number(b.order) || 999));
+}
+
+function faqMatch_(t) {
+  let best = null, bestLen = 0;
+  faqRows_().forEach(r => {
+    const keys = list_(r.keywords).concat([str_(r.question)]).map(k => k.toLowerCase()).filter(k => k.length >= 2);
+    keys.forEach(k => {
+      const hit = /^[a-z0-9 ]+$/.test(k) ? new RegExp('(^|[^a-z0-9])' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^a-z0-9])').test(t) : t.indexOf(k) >= 0;
+      if (hit && k.length > bestLen) { best = r; bestLen = k.length; }
+    });
+  });
+  return best;
+}
+
+function faqMenuMsg_() {
+  const rows = faqRows_();
+  if (!rows.length) return [textMsg_('ยังไม่มีคำถามที่พบบ่อยในระบบ กดเมนู "ติดต่อเรา" เพื่อสอบถามเจ้าหน้าที่ได้เลย')];
+  const cats = [];
+  const byCat = {};
+  rows.forEach(r => {
+    const c = str_(r.category) || 'ทั่วไป';
+    if (!byCat[c]) { byCat[c] = []; cats.push(c); }
+    byCat[c].push(r);
+  });
+  const bubbles = [];
+  cats.forEach(c => {
+    for (let i = 0; i < byCat[c].length; i += 6) {
+      const part = byCat[c].slice(i, i + 6);
+      bubbles.push({
+        type: 'bubble', size: 'mega',
+        header: box_('vertical', [txt_('คำถามที่พบบ่อย', { size: 'xs', color: COLOR.goldLight, weight: 'bold' }), txt_(c, { size: 'lg', color: '#FFFFFF', weight: 'bold' })], { backgroundColor: COLOR.navy, paddingAll: '16px' }),
+        body: box_('vertical', part.map(r => box_('horizontal', [
+          txt_('❓', { flex: 0, size: 'sm' }),
+          txt_(str_(r.question), { size: 'sm', color: COLOR.navy, flex: 1 }),
+          txt_('›', { flex: 0, size: 'lg', color: COLOR.gold, weight: 'bold' }),
+        ], { spacing: 'sm', paddingAll: '10px', backgroundColor: COLOR.bg, cornerRadius: '10px', action: { type: 'postback', label: cut_(str_(r.question), 20), data: 'faq:' + r.id, displayText: cut_(str_(r.question), 300) } })), { spacing: 'sm', paddingAll: '12px' }),
+      });
+    }
+  });
+  return [{ type: 'flex', altText: 'คำถามที่พบบ่อย UBS MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles.slice(0, 12) } }];
+}
+
+function faqAnswerMsg_(r) {
+  const body = [txt_(str_(r.question), { weight: 'bold', size: 'md', color: COLOR.navy }), { type: 'separator', margin: 'md' }, txt_(str_(r.answer), { size: 'sm', color: '#333333', margin: 'md' })];
+  const b = { type: 'bubble', size: 'mega', body: box_('vertical', body, { paddingAll: '16px' }) };
+  if (isUrl_(r.link)) b.footer = box_('vertical', [btn_('เปิดลิงก์ที่เกี่ยวข้อง', str_(r.link))], { paddingAll: '12px' });
+  return Object.assign({ type: 'flex', altText: cut_('ตอบ: ' + str_(r.question), 400), contents: b }, quick_([['คำถามอื่น ๆ', 'คำถามที่พบบ่อย'], ['ติดต่อเจ้าหน้าที่', 'ติดต่อเรา']]));
+}
+
+/* ------------------------- other replies ------------------------- */
+
+function verifyOrCardMsg_(ev, cfg) {
+  const st = studentByLine_(readRows_('Students'), userOf_(ev));
+  if (st && str_(st.status) === STATUS_OK) return [cardFlex_(st, cfg)];
+  if (st && str_(st.status) === STATUS_REVOKED) return [textMsg_('บัตรของคุณถูกระงับ กรุณาติดต่อเจ้าหน้าที่ MBA')];
+  return [linkMsg_('ยืนยันตัวตนนักศึกษา', 'ยืนยันด้วยอีเมล @ubu.ac.th และแนบรูปถ่าย เพื่อรับบัตรประจำตัวนักศึกษา MBA ใน LINE', cfg.LIFF_URL, 'เริ่มยืนยันตัวตน')];
+}
+
+function scheduleMsg_(cfg) {
+  const msgs = [];
+  if (isUrl_(cfg.SCHEDULE_IMAGE_URL)) msgs.push({ type: 'image', originalContentUrl: str_(cfg.SCHEDULE_IMAGE_URL), previewImageUrl: str_(cfg.SCHEDULE_IMAGE_URL) });
+  msgs.push(linkMsg_('ตารางเรียน MBA', 'กดปุ่มด้านล่างเพื่อเปิดตารางเรียนล่าสุด', cfg.SCHEDULE_URL, 'ดูตารางเรียน'));
+  return msgs;
+}
+
+function newsMsg_(cfg) {
+  const rows = readRows_('Announcements').filter(r => truthy_(r.show) && str_(r.title))
+    .sort((a, b) => dateNum_(b.date) - dateNum_(a.date)).slice(0, 10);
+  if (!rows.length) {
+    return [isUrl_(cfg.NEWS_URL) ? linkMsg_('ประกาศคณะฯ', 'ติดตามประกาศล่าสุดของคณะได้ที่ลิงก์ด้านล่าง', cfg.NEWS_URL, 'ดูประกาศทั้งหมด') : textMsg_('ยังไม่มีประกาศใหม่ในขณะนี้')];
+  }
+  const bubbles = rows.map(r => {
+    const b = { type: 'bubble', size: 'kilo' };
+    if (isUrl_(r.image)) b.hero = { type: 'image', url: str_(r.image), size: 'full', aspectRatio: '20:13', aspectMode: 'cover' };
+    const body = [txt_(fmtDate_(r.date, 'd MMM yyyy') || ' ', { size: 'xxs', color: COLOR.gold, weight: 'bold' }), txt_(str_(r.title), { weight: 'bold', size: 'md', color: COLOR.navy, maxLines: 3 })];
+    if (str_(r.detail)) body.push(txt_(str_(r.detail), { size: 'sm', color: COLOR.gray, maxLines: 6 }));
+    b.body = box_('vertical', body, { spacing: 'sm', paddingAll: '14px' });
+    if (isUrl_(r.link)) b.footer = box_('vertical', [btn_('อ่านต่อ', str_(r.link))], { paddingAll: '10px' });
+    return b;
+  });
+  if (isUrl_(cfg.NEWS_URL) && bubbles.length < 12) {
+    bubbles.push({ type: 'bubble', size: 'kilo', body: box_('vertical', [txt_('ดูประกาศทั้งหมด', { weight: 'bold', color: COLOR.navy, align: 'center' }), btn_('เปิด', str_(cfg.NEWS_URL), { margin: 'md' })], { justifyContent: 'center', paddingAll: '16px' }) });
+  }
+  return [{ type: 'flex', altText: 'ประกาศคณะฯ ล่าสุด', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
+}
+
+function contactMsg_(cfg) {
+  const bubbles = [];
+  const office = [['🏢', cfg.OFFICE_PLACE], ['🕘', cfg.OFFICE_HOURS], ['📞', cfg.OFFICE_PHONE], ['✉️', cfg.OFFICE_EMAIL]].filter(r => str_(r[1]));
+  if (office.length || isUrl_(cfg.OFFICE_MAP_URL)) {
+    const btns = [];
+    if (str_(cfg.OFFICE_PHONE)) btns.push(btn_('โทรหาสำนักงาน', 'tel:' + telOf_(cfg.OFFICE_PHONE)));
+    if (isUrl_(cfg.OFFICE_MAP_URL)) btns.push(btn_('ดูแผนที่', str_(cfg.OFFICE_MAP_URL), { style: 'secondary', color: '#E9EEF9' }));
+    const b = {
+      type: 'bubble', size: 'mega',
+      header: box_('vertical', [txt_('ติดต่อเรา', { size: 'xs', color: COLOR.goldLight, weight: 'bold' }), txt_(str_(cfg.OFFICE_NAME) || 'สำนักงานหลักสูตร MBA', { size: 'md', color: '#FFFFFF', weight: 'bold' })], { backgroundColor: COLOR.navy, paddingAll: '16px' }),
+      body: box_('vertical', office.map(r => box_('baseline', [txt_(r[0], { flex: 0, size: 'sm' }), txt_(str_(r[1]), { size: 'sm', color: COLOR.navy, flex: 1 })], { spacing: 'md' })), { spacing: 'md', paddingAll: '16px' }),
+    };
+    if (btns.length) b.footer = box_('vertical', btns, { spacing: 'sm', paddingAll: '12px' });
+    bubbles.push(b);
+  }
+  readRows_('Contacts').filter(r => truthy_(r.show) && str_(r.name)).forEach(r => {
+    const btns = [];
+    if (str_(r.phone)) btns.push(btn_('โทร ' + str_(r.phone), 'tel:' + telOf_(r.phone)));
+    if (str_(r.line_id)) btns.push(btn_('แชท LINE ผู้ดูแล', 'https://line.me/ti/p/~' + encodeURIComponent(str_(r.line_id).replace(/^@?/, '')), { color: '#06C755' }));
+    if (str_(r.email)) btns.push(btn_('ส่งอีเมล', 'mailto:' + str_(r.email), { style: 'secondary', color: '#E9EEF9' }));
+    const body = [txt_(str_(r.name), { weight: 'bold', size: 'lg', color: COLOR.navy })];
+    if (str_(r.role)) body.push(txt_(str_(r.role), { size: 'sm', color: COLOR.gray }));
+    if (str_(r.line_id)) body.push(txt_('LINE ID: ' + str_(r.line_id), { size: 'sm', color: COLOR.navy, margin: 'md' }));
+    const b = {
+      type: 'bubble', size: 'kilo',
+      header: box_('vertical', [txt_('ผู้ดูแลหลักสูตร MBA', { size: 'xs', color: COLOR.goldLight, weight: 'bold' })], { backgroundColor: COLOR.navy, paddingAll: '12px' }),
+      body: box_('vertical', body, { spacing: 'xs', paddingAll: '16px' }),
+    };
+    if (btns.length) b.footer = box_('vertical', btns, { spacing: 'sm', paddingAll: '12px' });
+    bubbles.push(b);
+  });
+  if (!bubbles.length) return [textMsg_('เจ้าหน้าที่กำลังอัปเดตข้อมูลการติดต่อ กรุณาพิมพ์คำถามไว้ในแชทนี้ได้เลย')];
+  return [{ type: 'flex', altText: 'ติดต่อ UBS MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles.slice(0, 12) } }];
+}
+
+function cardFlex_(st, cfg) {
+  const rows = [['รหัสนักศึกษา', st.student_id], ['หลักสูตร', st.program], ['รุ่น', st.cohort], ['เลขบัตร', st.card_no]].filter(r => str_(r[1]));
+  const head = [];
+  if (isUrl_(cfg.LOGO_URL)) head.push({ type: 'image', url: str_(cfg.LOGO_URL), size: 'xxs', aspectMode: 'fit', aspectRatio: '1:1', flex: 0 });
+  head.push(box_('vertical', [
+    txt_('UBON RATCHATHANI BUSINESS SCHOOL', { size: 'xxs', color: '#FFFFFF', weight: 'bold' }),
+    txt_('บัตรประจำตัวนักศึกษา MBA', { size: 'sm', color: COLOR.goldLight, weight: 'bold' }),
+  ], { justifyContent: 'center' }));
+  const body = [txt_(str_(st.name_th) || '-', { weight: 'bold', size: 'xl', color: COLOR.navy })];
+  if (str_(st.name_en)) body.push(txt_(str_(st.name_en), { size: 'xs', color: COLOR.gray }));
+  body.push({ type: 'separator', margin: 'md', color: COLOR.gold });
+  rows.forEach(r => body.push(box_('baseline', [txt_(r[0], { size: 'sm', color: COLOR.gray, flex: 3 }), txt_(str_(r[1]), { size: 'sm', color: COLOR.navy, weight: 'bold', flex: 5 })], { margin: 'sm' })));
+  const domain = (str_(st.email).split('@')[1]) || 'ubu.ac.th';
+  body.push(txt_('✓ ยืนยันตัวตนด้วยอีเมล @' + domain + ' แล้ว', { size: 'xs', color: COLOR.green, margin: 'md' }));
+  const b = {
+    type: 'bubble', size: 'mega',
+    header: box_('horizontal', head, { backgroundColor: COLOR.navy, paddingAll: '14px', spacing: 'md' }),
+    body: box_('vertical', body, { spacing: 'xs', paddingAll: '16px' }),
+  };
+  if (isUrl_(cfg.LIFF_URL)) b.footer = box_('vertical', [btn_('เปิดบัตรนักศึกษา', str_(cfg.LIFF_URL), { color: COLOR.gold })], { paddingAll: '12px' });
+  return { type: 'flex', altText: cut_('บัตรประจำตัวนักศึกษา UBS MBA — ' + (str_(st.name_th) || ''), 400), contents: b };
+}
+
+function linkMsg_(title, desc, url, label) {
+  if (!isUrl_(url)) return textMsg_(title + ': เจ้าหน้าที่กำลังอัปเดตลิงก์ กรุณาลองใหม่ภายหลัง');
+  return {
+    type: 'flex', altText: title,
+    contents: {
+      type: 'bubble', size: 'kilo',
+      body: box_('vertical', [txt_(title, { weight: 'bold', size: 'lg', color: COLOR.navy }), txt_(desc, { size: 'sm', color: COLOR.gray })], { spacing: 'sm', paddingAll: '16px' }),
+      footer: box_('vertical', [btn_(label, str_(url))], { paddingAll: '12px' }),
+    },
+  };
+}
+
+function helpMsg_(text) {
+  return Object.assign(textMsg_(text || 'เลือกเมนูที่ต้องการได้เลย 👇'), quick_([
+    ['บัตรนักศึกษา', 'บัตรนักศึกษา'], ['ตารางเรียน', 'ตารางเรียน'], ['ประกาศคณะฯ', 'ประกาศคณะฯ'],
+    ['เอกสาร/คำร้อง', 'เอกสาร'], ['คำถามที่พบบ่อย', 'คำถามที่พบบ่อย'], ['ติดต่อเรา', 'ติดต่อเรา'],
+  ]));
+}
+
+/* ============================ LINE API ================================ */
+
+function reply_(token, messages) {
+  if (!token || !messages || !messages.length) return;
+  lineApi_('https://api.line.me/v2/bot/message/reply', { replyToken: token, messages: messages.slice(0, 5) });
+}
+
+function push_(to, messages) {
+  lineApi_('https://api.line.me/v2/bot/message/push', { to: to, messages: messages.slice(0, 5) });
+}
+
+function lineApi_(url, payload) {
+  const token = prop_('CHANNEL_ACCESS_TOKEN');
+  if (!token) throw new Error('ยังไม่ได้ตั้งค่า CHANNEL_ACCESS_TOKEN');
+  const res = UrlFetchApp.fetch(url, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(payload),
+  });
+  if (res.getResponseCode() !== 200) throw new Error('LINE API ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 500));
+}
+
+/* ========================= Flex helpers =============================== */
+
+function txt_(text, o) { return Object.assign({ type: 'text', text: String(text) || ' ', wrap: true }, o || {}); }
+function box_(layout, contents, o) { return Object.assign({ type: 'box', layout: layout, contents: contents }, o || {}); }
+function btn_(label, uri, o) { return Object.assign({ type: 'button', style: 'primary', color: COLOR.navy, height: 'sm', action: { type: 'uri', label: cut_(label, 40), uri: uri } }, o || {}); }
+function textMsg_(text) { return { type: 'text', text: cut_(text, 5000) }; }
+function quick_(pairs) { return { quickReply: { items: pairs.map(p => ({ type: 'action', action: { type: 'message', label: cut_(p[0], 20), text: p[1] } })) } }; }
+
+/* ============================ utilities =============================== */
+
+function prop_(k) { return PropertiesService.getScriptProperties().getProperty(k) || ''; }
+function str_(v) { return v == null ? '' : (v instanceof Date ? fmtDate_(v) : String(v).trim()); }
+function list_(v) { return str_(v).split(/[,\n]/).map(s => s.trim()).filter(Boolean); }
+function truthy_(v) { return v === true || /^(true|1|yes|y|ใช่|แสดง)$/i.test(str_(v)); }
+function isUrl_(v) { return /^https:\/\/\S+$/i.test(str_(v)); }
+function cut_(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function telOf_(v) { return str_(v).replace(/[^\d+]/g, ''); }
+function hex_(bytes) { return bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join(''); }
+function nowStr_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss'); }
+function fmtDate_(v, pattern) {
+  if (!v) return '';
+  const d = v instanceof Date ? v : new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  return Utilities.formatDate(d, TZ, pattern || 'yyyy-MM-dd HH:mm:ss');
+}
+function dateNum_(v) { const d = v instanceof Date ? v : new Date(v); return isNaN(d.getTime()) ? 0 : d.getTime(); }
+function cacheJson_(cache, k) { const v = cache.get(k); if (!v) return null; try { return JSON.parse(v); } catch (err) { return null; } }
+
+function getConfig_() {
+  const cfg = {};
+  CONFIG_DEFAULTS.forEach(r => { cfg[r[0]] = r[1]; });
+  readRows_('Config').forEach(r => { const k = str_(r.key); if (k) cfg[k] = r.value; });
+  return cfg;
+}
+
+/* ------------------------------ sheets ------------------------------ */
+
+function db_() {
+  const id = prop_('SHEET_ID');
+  if (!id) throw new Error('ยังไม่ได้รัน setup()');
+  return SpreadsheetApp.openById(id);
+}
+
+function sheetOf_(name) {
+  const sh = db_().getSheetByName(name);
+  if (!sh) throw new Error('ไม่พบแท็บ ' + name + ' — เมนู UBS MBA LINE → ตั้งค่าครั้งแรก');
+  return sh;
+}
+
+function labelMap_(name) {
+  const m = {};
+  (TABLES[name] || []).forEach(p => { m[p[1]] = p[0]; m[p[0]] = p[0]; });
+  return m;
+}
+
+function readRows_(name) {
+  const values = sheetOf_(name).getDataRange().getValues();
+  if (values.length < 2) return [];
+  const keyOf = labelMap_(name);
+  const head = values[0].map(h => keyOf[String(h).trim()] || String(h).trim());
+  const out = [];
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i];
+    if (r.every(v => v === '' || v === null)) continue;
+    const o = { _row: i + 1 };
+    head.forEach((k, j) => { if (k) o[k] = r[j]; });
+    out.push(o);
+  }
+  return out;
+}
+
+function writeRow_(name, obj, rowIndex) {
+  const sh = sheetOf_(name);
+  const keyOf = labelMap_(name);
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => keyOf[String(h).trim()] || String(h).trim());
+  const arr = head.map(k => (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) ? obj[k] : '');
+  if (rowIndex) sh.getRange(rowIndex, 1, 1, arr.length).setValues([arr]);
+  else sh.appendRow(arr);
+}
+
+function log_(type, user, detail) {
+  try {
+    const sh = sheetOf_('Log');
+    sh.appendRow([nowStr_(), type, user || '', String(detail || '').slice(0, 2000)]);
+    if (sh.getLastRow() > 5000) sh.deleteRows(2, 1000);
+  } catch (err) { console.error(type, user, detail, err); }
+}
+
+/* ======================= setup & admin tools ========================== */
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('UBS MBA LINE')
+    .addItem('ตรวจการตั้งค่า', 'checkSetup')
+    .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
+    .addSeparator()
+    .addItem('ตั้งค่าครั้งแรก / ซ่อมแท็บ', 'setup')
+    .addToUi();
+}
+
+/** รันครั้งแรกจากเมนูหรือจาก Apps Script editor: สร้างแท็บ, โฟลเดอร์รูป, ค่าลับ */
+function setup() {
+  const props = PropertiesService.getScriptProperties();
+  let ss = null;
+  if (props.getProperty('SHEET_ID')) { try { ss = SpreadsheetApp.openById(props.getProperty('SHEET_ID')); } catch (err) { ss = null; } }
+  if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.create('UBS MBA LINE – ฐานข้อมูล');
+  props.setProperty('SHEET_ID', ss.getId());
+
+  Object.keys(TABLES).forEach(name => {
+    let sh = ss.getSheetByName(name);
+    const created = !sh;
+    if (!sh) sh = ss.insertSheet(name);
+    if (created || sh.getLastRow() === 0) {
+      const head = TABLES[name].map(p => p[1]);
+      sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
+      sh.setFrozenRows(1);
+      seed_(name, sh);
+    }
+  });
+  const st = ss.getSheetByName('Students');
+  st.getRange('A:A').setNumberFormat('@');
+  st.getRange('E:E').setNumberFormat('@');
+  st.getRange('I:I').setNumberFormat('@');
+  st.getRange('B2:B').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList([STATUS_OK, STATUS_REVOKED], true).build());
+  ['FAQ', 'Announcements', 'Contacts'].forEach(n => {
+    const sh = ss.getSheetByName(n);
+    const col = TABLES[n].findIndex(p => p[0] === 'show') + 1;
+    sh.getRange(2, col, 200, 1).insertCheckboxes();
+  });
+  const first = ss.getSheets()[0];
+  if (first && /^(Sheet1|ชีต1|แผ่น1)$/.test(first.getName()) && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
+
+  if (!props.getProperty('PHOTO_FOLDER_ID')) {
+    props.setProperty('PHOTO_FOLDER_ID', DriveApp.createFolder('UBS MBA LINE – รูปถ่ายนักศึกษา (ห้ามแชร์)').getId());
+  }
+  if (!props.getProperty('OTP_SALT')) props.setProperty('OTP_SALT', Utilities.getUuid() + Utilities.getUuid());
+  if (!props.getProperty('WEBHOOK_KEY')) props.setProperty('WEBHOOK_KEY', Utilities.getUuid().replace(/-/g, ''));
+  checkSetup();
+}
+
+function seed_(name, sh) {
+  if (name === 'Config') {
+    sh.getRange(2, 1, CONFIG_DEFAULTS.length, 3).setValues(CONFIG_DEFAULTS);
+    sh.setColumnWidth(1, 200); sh.setColumnWidth(2, 380); sh.setColumnWidth(3, 420);
+  } else if (name === 'FAQ') {
+    sh.getRange(2, 1, FAQ_SEED.length, 8).setValues(FAQ_SEED.map((r, i) => ['q' + (i + 1)].concat(r)));
+    sh.setColumnWidth(3, 280); sh.setColumnWidth(4, 420); sh.setColumnWidth(5, 220);
+  } else if (name === 'Contacts') {
+    sh.getRange(2, 1, 1, 6).setValues([['(ชื่อผู้ดูแล MBA)', 'เจ้าหน้าที่หลักสูตร MBA', '', '', '', false]]);
+  }
+}
+
+function webhookUrl_() {
+  let url = '';
+  try { url = ScriptApp.getService().getUrl() || ''; } catch (err) { url = ''; }
+  return url ? url + '?key=' + prop_('WEBHOOK_KEY') : '(ยังไม่ได้ Deploy เป็น Web app)';
+}
+
+function checkSetup() {
+  const lines = [];
+  const ok = (cond, label) => lines.push((cond ? '✅ ' : '❌ ') + label);
+  ok(!!prop_('SHEET_ID'), 'ฐานข้อมูล Google Sheet');
+  ok(!!prop_('PHOTO_FOLDER_ID'), 'โฟลเดอร์รูปถ่ายใน Drive');
+  ok(!!prop_('LOGIN_CHANNEL_ID'), 'Script property LOGIN_CHANNEL_ID (Channel ID ของ LINE Login ที่มี LIFF)');
+  let bot = '';
+  if (prop_('CHANNEL_ACCESS_TOKEN')) {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: { Authorization: 'Bearer ' + prop_('CHANNEL_ACCESS_TOKEN') }, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) bot = JSON.parse(res.getContentText()).displayName;
+    ok(res.getResponseCode() === 200, 'CHANNEL_ACCESS_TOKEN ใช้งานได้' + (bot ? ' (บัญชี: ' + bot + ')' : ' — โทเคนไม่ถูกต้อง'));
+  } else ok(false, 'Script property CHANNEL_ACCESS_TOKEN');
+  const cfg = getConfig_();
+  ok(isUrl_(cfg.LIFF_URL), 'Config: LIFF_URL');
+  ok(isUrl_(cfg.SCHEDULE_URL), 'Config: SCHEDULE_URL (Canva ตารางเรียน)');
+  ok(isUrl_(cfg.DOCUMENTS_URL), 'Config: DOCUMENTS_URL (Google Drive เอกสาร)');
+  lines.push('อีเมลส่งได้อีกวันนี้: ' + MailApp.getRemainingDailyQuota() + ' ฉบับ');
+  lines.push('Webhook URL (ใส่ใน LINE Developers): ' + webhookUrl_());
+  const msg = lines.join('\n');
+  try { SpreadsheetApp.getUi().alert('UBS MBA LINE – ตรวจการตั้งค่า', msg, SpreadsheetApp.getUi().ButtonSet.OK); } catch (err) { /* รันจาก editor */ }
+  Logger.log(msg);
+  return msg;
+}
+
+function resendCardForSelectedRow() {
+  const sh = SpreadsheetApp.getActiveSheet();
+  const ui = SpreadsheetApp.getUi();
+  if (sh.getName() !== 'Students') return ui.alert('กรุณาเลือกแถวในแท็บ Students ก่อน');
+  const rowIdx = sh.getActiveRange().getRow();
+  const st = readRows_('Students').filter(r => r._row === rowIdx)[0];
+  if (!st || str_(st.status) !== STATUS_OK) return ui.alert('แถวนี้ยังไม่ได้ยืนยัน หรือถูกระงับ');
+  push_(str_(st.line_user_id), [cardFlex_(st, getConfig_())]);
+  ui.alert('ส่งบัตรให้ ' + str_(st.name_th) + ' แล้ว');
+}

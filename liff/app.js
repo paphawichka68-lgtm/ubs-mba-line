@@ -1,0 +1,226 @@
+/* UBS MBA – LIFF: ยืนยันตัวตนนักศึกษาด้วยอีเมล @ubu.ac.th + บัตรนักศึกษา */
+(function () {
+  const CFG = window.APP_CONFIG || {};
+  const params = new URLSearchParams(location.search);
+  const MOCK = params.has('mock');
+  const $ = id => document.getElementById(id);
+
+  let idToken = '';
+  let status = null;     // response of 'status'
+  let pending = null;    // { email, profile, photo } waiting for OTP
+  let photoData = '';    // resized photo (data URL)
+  let resendTimer = null;
+
+  /* ---------------- helpers ---------------- */
+  function show(view) {
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
+    window.scrollTo(0, 0);
+  }
+  function toast(msg) {
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+  }
+  function busy(btn, on) { btn.disabled = on; btn.classList.toggle('busy', on); }
+  function fail(title, text) {
+    $('msgTitle').textContent = title; $('msgText').textContent = text || ''; show('msg');
+  }
+  function close() { if (!MOCK && window.liff && liff.isInClient()) liff.closeWindow(); else history.back(); }
+
+  async function api(action, data) {
+    if (MOCK) return mockApi(action, data || {});
+    const res = await fetch(CFG.API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // simple request → no CORS preflight for Apps Script
+      body: JSON.stringify(Object.assign({ action: action, idToken: idToken }, data || {})),
+    });
+    const j = await res.json();
+    if (!j.ok) { const e = new Error(j.message || 'เกิดข้อผิดพลาด กรุณาลองใหม่'); e.code = j.error; throw e; }
+    return j;
+  }
+
+  /* ---------------- boot ---------------- */
+  async function boot() {
+    try {
+      if (!MOCK) {
+        if (!CFG.LIFF_ID || /YOUR_/.test(CFG.LIFF_ID)) throw new Error('ยังไม่ได้ตั้งค่า LIFF_ID ใน config.js');
+        await liff.init({ liffId: CFG.LIFF_ID });
+        if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
+        idToken = liff.getIDToken();
+      }
+      status = await api('status');
+      render();
+    } catch (e) {
+      if (e.code === 'auth' && !MOCK && window.liff) { try { liff.logout(); } catch (x) { /* ignore */ } }
+      fail('เปิดหน้าไม่สำเร็จ', e.message);
+    }
+  }
+
+  function render() {
+    if (status.state === 'verified') return showCard(status.card, false);
+    if (status.state === 'revoked') return fail('บัตรถูกระงับ', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อเจ้าหน้าที่หลักสูตร MBA');
+    fillForm(null);
+    show('form');
+  }
+
+  /* ---------------- form ---------------- */
+  function fillForm(card) {
+    const domains = status.domains && status.domains.length ? status.domains : ['ubu.ac.th'];
+    document.querySelectorAll('.dom').forEach(el => { el.textContent = '@' + domains.join(' / @'); });
+    $('email').placeholder = 'name@' + domains[0];
+    const sel = $('program');
+    sel.innerHTML = '<option value="">— เลือกหลักสูตร —</option>' +
+      (status.programs || []).map(p => '<option>' + p.replace(/</g, '&lt;') + '</option>').join('');
+    if ((status.programs || []).length === 1) sel.value = status.programs[0];
+    $('consentText').textContent = status.consent || 'ยินยอมให้เก็บและใช้ข้อมูลเพื่อยืนยันตัวตน';
+    $('btnCancelEdit').classList.toggle('hide', !card);
+    if (card) {
+      $('nameTh').value = card.nameTh; $('nameEn').value = card.nameEn; $('studentId').value = card.studentId;
+      $('cohort').value = card.cohort; $('program').value = card.program; $('email').value = card.email; $('phone').value = card.phone;
+      if (card.photo) { photoData = ''; setPreview(card.photo); }
+    }
+  }
+
+  function setPreview(src) { $('phPreview').innerHTML = '<img alt="" src="' + src + '">'; }
+
+  $('photo').addEventListener('change', async e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    try { photoData = await resizePhoto(f); setPreview(photoData); $('formErr').textContent = ''; }
+    catch (err) { $('formErr').textContent = 'อ่านรูปไม่ได้ กรุณาเลือกรูปใหม่'; }
+  });
+
+  // crop to 4:5 portrait, 600x750 JPEG
+  function resizePhoto(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const W = 600, H = 750, r = W / H;
+        let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
+        if (sw / sh > r) { sx = (sw - sh * r) / 2; sw = sh * r; } else { sy = (sh - sw / r) / 2.6; sh = sw / r; }
+        const c = document.createElement('canvas'); c.width = W; c.height = H;
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+        g.drawImage(img, sx, Math.max(0, sy), sw, sh, 0, 0, W, H);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = reject;
+      img.src = url;
+    });
+  }
+
+  function readForm() {
+    const p = {
+      nameTh: $('nameTh').value.trim(), nameEn: $('nameEn').value.trim(), studentId: $('studentId').value.replace(/\s/g, ''),
+      cohort: $('cohort').value.trim(), program: $('program').value, phone: $('phone').value.trim(), consent: $('consent').checked,
+    };
+    const email = $('email').value.trim().toLowerCase();
+    const domains = status.domains || ['ubu.ac.th'];
+    const dom = email.split('@')[1] || '';
+    const hasPhoto = !!photoData || (status.card && status.card.photo);
+    let err = '';
+    if (!hasPhoto) err = 'กรุณาแนบรูปถ่าย';
+    else if (p.nameTh.length < 3) err = 'กรุณากรอกชื่อ-นามสกุล';
+    else if (!/^\d{6,13}$/.test(p.studentId)) err = 'กรุณากรอกรหัสนักศึกษาเป็นตัวเลข';
+    else if (!p.program) err = 'กรุณาเลือกหลักสูตร';
+    else if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+$/.test(email) || domains.indexOf(dom) < 0) err = 'ต้องใช้อีเมลที่ลงท้ายด้วย @' + domains.join(' หรือ @') + ' เท่านั้น';
+    else if (!p.consent) err = 'กรุณาติ๊กยอมรับเงื่อนไขการใช้ข้อมูล';
+    return { err: err, email: email, profile: p };
+  }
+
+  $('f').addEventListener('submit', async e => {
+    e.preventDefault();
+    const r = readForm();
+    $('formErr').textContent = r.err;
+    if (r.err) return;
+    const btn = $('btnSend'); busy(btn, true);
+    try {
+      const out = await api('requestOtp', { email: r.email });
+      pending = { email: out.email, profile: r.profile, photo: photoData };
+      $('otpEmail').textContent = out.email; $('otp').value = ''; $('otpErr').textContent = '';
+      startResend(out.cooldown || 60);
+      show('otp'); setTimeout(() => $('otp').focus(), 250);
+    } catch (err) {
+      $('formErr').textContent = err.message;
+    } finally { busy(btn, false); }
+  });
+
+  $('btnCancelEdit').addEventListener('click', () => showCard(status.card, false));
+
+  /* ---------------- OTP ---------------- */
+  function startResend(sec) {
+    const b = $('btnResend'); clearInterval(resendTimer);
+    let left = sec; b.disabled = true; b.textContent = 'ส่งรหัสอีกครั้ง (' + left + ')';
+    resendTimer = setInterval(() => {
+      left--; if (left > 0) { b.textContent = 'ส่งรหัสอีกครั้ง (' + left + ')'; return; }
+      clearInterval(resendTimer); b.disabled = false; b.textContent = 'ส่งรหัสอีกครั้ง';
+    }, 1000);
+  }
+
+  $('otp').addEventListener('input', e => {
+    e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6);
+    if (e.target.value.length === 6) $('btnVerify').click();
+  });
+
+  $('btnVerify').addEventListener('click', async () => {
+    const code = $('otp').value;
+    if (code.length !== 6) { $('otpErr').textContent = 'กรุณากรอกรหัส 6 หลัก'; return; }
+    const btn = $('btnVerify'); busy(btn, true); $('otpErr').textContent = '';
+    try {
+      const out = await api('verifyOtp', { email: pending.email, code: code, profile: pending.profile, photo: pending.photo || '' });
+      status.state = 'verified'; status.card = out.card; photoData = '';
+      showCard(out.card, true);
+    } catch (err) {
+      $('otpErr').textContent = err.message;
+      if (/expired|locked|email/.test(err.code || '')) $('btnResend').disabled = false;
+    } finally { busy(btn, false); }
+  });
+
+  $('btnResend').addEventListener('click', async () => {
+    const b = $('btnResend'); b.disabled = true;
+    try { await api('requestOtp', { email: pending.email }); toast('ส่งรหัสใหม่แล้ว'); startResend(60); }
+    catch (err) { $('otpErr').textContent = err.message; b.disabled = false; }
+  });
+  $('btnBack').addEventListener('click', () => show('form'));
+
+  /* ---------------- card ---------------- */
+  function showCard(c, fresh) {
+    $('okBanner').classList.toggle('hide', !fresh);
+    $('cPhoto').src = c.photo || 'assets/ubs-logo.png';
+    $('cName').textContent = c.nameTh;
+    $('cNameEn').textContent = c.nameEn || '';
+    $('cSid').textContent = c.studentId;
+    $('cProg').textContent = c.program;
+    $('cCohort').textContent = c.cohort;
+    $('cCohortRow').classList.toggle('hide', !c.cohort);
+    $('cNo').textContent = 'เลขบัตร ' + c.cardNo;
+    $('cMeta').textContent = c.email + ' · ยืนยันเมื่อ ' + (c.verifiedAt || '').slice(0, 16);
+    show('card');
+  }
+
+  $('btnSendCard').addEventListener('click', async () => {
+    const b = $('btnSendCard'); busy(b, true);
+    try { await api('sendCard'); toast('ส่งบัตรเข้าแชทแล้ว'); } catch (err) { toast(err.message); } finally { busy(b, false); }
+  });
+  $('btnEdit').addEventListener('click', () => { fillForm(status.card); $('consent').checked = false; show('form'); });
+  $('btnClose').addEventListener('click', close);
+  $('btnMsgClose').addEventListener('click', close);
+
+  /* ---------------- mock (เปิด index.html?mock=1 เพื่อดูหน้าตาโดยไม่ต้องต่อ LINE) ---------------- */
+  function mockApi(action, d) {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const base = { ok: true, domains: ['ubu.ac.th'], programs: ['บริหารธุรกิจมหาบัณฑิต (MBA)'], consent: 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น' };
+    const sample = { cardNo: 'MBA69-0001', nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'บริหารธุรกิจมหาบัณฑิต (MBA)', cohort: '25', email: 'somying.j@ubu.ac.th', phone: '0812345678', verifiedAt: '2026-12-02 15:04:00', photo: '' };
+    return wait(400).then(() => {
+      if (action === 'status') return Object.assign(base, params.get('mock') === 'verified' ? { state: 'verified', card: sample } : { state: 'new' });
+      if (action === 'requestOtp') return { ok: true, email: d.email, cooldown: 60 };
+      if (action === 'verifyOtp') {
+        if (d.code !== '123456') { const e = new Error('รหัสไม่ถูกต้อง (กรอกได้อีก 4 ครั้ง)'); e.code = 'otp_wrong'; throw e; }
+        return { ok: true, state: 'verified', card: Object.assign({}, sample, d.profile, { email: d.email, photo: d.photo }) };
+      }
+      return { ok: true };
+    });
+  }
+
+  boot();
+})();

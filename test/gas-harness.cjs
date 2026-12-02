@@ -1,0 +1,201 @@
+// Runs gas/Code.gs in Node with in-memory mocks of the Apps Script services and
+// walks the main flows: setup → status → OTP → verify → conflicts → webhook replies.
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+const assert = require('assert');
+
+const props = {};
+const cache = {};
+const sent = { mails: [], line: [] };
+const files = {};
+let fileSeq = 0;
+
+function makeSheet(name) {
+  const data = [];
+  const width = () => Math.max(0, ...data.map(r => r.length));
+  const pad = () => data.map(r => { const o = r.slice(); while (o.length < width()) o.push(''); return o; });
+  const range = (row, col, nr, nc) => ({
+    setValues(v) { v.forEach((r, i) => r.forEach((c, j) => { while (data.length < row + i) data.push([]); data[row - 1 + i][col - 1 + j] = c; })); return this; },
+    getValues() { const p = pad(); return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((p[row - 1 + i] || [])[col - 1 + j] ?? ''))); },
+    setFontWeight() { return this; }, setBackground() { return this; }, setFontColor() { return this; },
+    setNumberFormat() { return this; }, setDataValidation() { return this; }, insertCheckboxes() { return this; }, getRow() { return row; },
+  });
+  return {
+    _data: data, getName: () => name,
+    getDataRange: () => ({ getValues: () => pad().map(r => r.slice()) }),
+    getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
+    appendRow(r) { data.push(r.slice()); },
+    getLastRow: () => data.length, getLastColumn: () => width(),
+    setFrozenRows() {}, setColumnWidth() {}, deleteRows(s, n) { data.splice(s - 1, n); },
+  };
+}
+const sheets = {};
+const spreadsheet = {
+  getId: () => 'SHEET1',
+  getSheetByName: n => sheets[n] || null,
+  insertSheet: n => (sheets[n] = makeSheet(n)),
+  getSheets: () => Object.values(sheets),
+  deleteSheet() {},
+};
+
+let verifyAs = { sub: 'U_alice', name: 'Alice' };
+const ctx = {
+  console, Date, Math, JSON, RegExp, String, Number, Object, Array, Error, isNaN, parseInt, encodeURIComponent,
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); } }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
+  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  SpreadsheetApp: {
+    openById: () => spreadsheet, getActiveSpreadsheet: () => spreadsheet, create: () => spreadsheet,
+    newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
+    getUi: () => { throw new Error('no ui'); },
+  },
+  DriveApp: {
+    createFolder: () => ({ getId: () => 'FOLDER1' }),
+    getFolderById: () => ({ createFile: blob => { const id = 'F' + (++fileSeq); files[id] = blob; return { getId: () => id }; } }),
+    getFileById: id => { if (!files[id]) throw new Error('nofile'); return { setTrashed() { delete files[id]; }, getBlob: () => files[id] }; },
+  },
+  MailApp: { sendEmail: o => sent.mails.push(o), getRemainingDailyQuota: () => 100 },
+  UrlFetchApp: {
+    fetch(url, opts) {
+      if (url.includes('oauth2/v2.1/verify')) {
+        const ok = opts.payload.id_token === 'good';
+        return { getResponseCode: () => ok ? 200 : 400, getContentText: () => JSON.stringify(ok ? verifyAs : { error: 'invalid' }) };
+      }
+      if (url.includes('/bot/info')) return { getResponseCode: () => 200, getContentText: () => '{"displayName":"UBS MBA"}' };
+      sent.line.push({ url, body: JSON.parse(opts.payload) });
+      return { getResponseCode: () => 200, getContentText: () => '{}' };
+    },
+  },
+  Utilities: {
+    DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
+    computeDigest: (alg, s) => Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
+    getUuid: () => crypto.randomUUID(),
+    formatDate: (d, tz, p) => {
+      const t = new Date(d.getTime() + 7 * 3600e3).toISOString();
+      return p.replace('yyyy', t.slice(0, 4)).replace('MM', t.slice(5, 7)).replace('dd', t.slice(8, 10)).replace('HH', t.slice(11, 13)).replace('mm', t.slice(14, 16)).replace('ss', t.slice(17, 19)).replace('d MMM', t.slice(8, 10) + ' ' + t.slice(5, 7));
+    },
+    base64Decode: s => Array.from(Buffer.from(s, 'base64')),
+    base64Encode: b => Buffer.from(b).toString('base64'),
+    newBlob: (bytes, type, name) => ({ getBytes: () => bytes, getContentType: () => type, getName: () => name }),
+  },
+  ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType() { return { body: JSON.parse(s) }; } }) },
+  ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }) },
+  Logger: { log() {} },
+};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../gas/Code.gs'), 'utf8') + '\n;this.__x={setup,doPost,doGet,getConfig_,readRows_};', ctx);
+const G = ctx.__x;
+
+const api = (action, data = {}, token = 'good') => G.doPost({ postData: { contents: JSON.stringify({ action, idToken: token, ...data }) }, parameter: {} }).body;
+const hook = (events, key) => G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events }) }, parameter: { key } }).body;
+const textEv = (text, user = 'U_alice') => ({ type: 'message', replyToken: 'rt', source: { type: 'user', userId: user }, message: { type: 'text', text } });
+const lastReply = () => sent.line[sent.line.length - 1].body;
+const photo = 'data:image/jpeg;base64,' + Buffer.from('fakejpeg').toString('base64');
+const profile = { nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'บริหารธุรกิจมหาบัณฑิต (MBA)', cohort: '25', phone: '081-234-5678', consent: true };
+const codeFromMail = () => /: (\d{6})$/.exec(sent.mails[sent.mails.length - 1].subject)[1];
+let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
+
+// setup + config
+G.setup();
+props.CHANNEL_ACCESS_TOKEN = 'tok'; props.LOGIN_CHANNEL_ID = '123';
+ok(sheets.Students && sheets.FAQ && sheets.Config, 'tabs created');
+ok(props.WEBHOOK_KEY && props.OTP_SALT && props.PHOTO_FOLDER_ID, 'props created');
+const cfgSheet = sheets.Config;
+const setCfg = (k, v) => { const r = cfgSheet._data.findIndex(x => x[0] === k); cfgSheet._data[r][1] = v; };
+setCfg('LIFF_URL', 'https://liff.line.me/1-abc'); setCfg('LOGO_URL', 'https://example.github.io/assets/ubs-logo.png');
+setCfg('SCHEDULE_URL', 'https://www.canva.com/design/x/view'); setCfg('DOCUMENTS_URL', 'https://drive.google.com/drive/folders/x');
+
+// auth
+ok(api('status', {}, 'bad').error === 'auth', 'bad token rejected');
+let r = api('status');
+ok(r.ok && r.state === 'new' && r.domains[0] === 'ubu.ac.th' && r.programs.length === 1, 'status new');
+
+// email domain
+ok(api('requestOtp', { email: 'a@gmail.com' }).error === 'email_domain', 'gmail rejected');
+ok(api('requestOtp', { email: 'a@ubu.ac.th.evil.com' }).error === 'email_domain', 'suffix trick rejected');
+ok(api('requestOtp', { email: 'a@std.ubu.ac.th' }).error === 'email_domain', 'subdomain rejected');
+r = api('requestOtp', { email: ' Somying.J@UBU.ac.th ' });
+ok(r.ok && r.email === 'somying.j@ubu.ac.th' && sent.mails.length === 1, 'otp sent');
+ok(api('requestOtp', { email: 'somying.j@ubu.ac.th' }).error === 'cooldown', 'cooldown');
+const code = codeFromMail();
+
+// verify
+ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code: '000000', profile, photo }).error === 'otp_wrong', 'wrong code');
+ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile: { ...profile, consent: false }, photo }).error === 'consent', 'consent required');
+ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile: { ...profile, studentId: '12ab' }, photo }).error === 'student_id', 'bad sid');
+ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile }).error === 'photo', 'photo required');
+r = api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile, photo });
+ok(r.ok && r.state === 'verified' && /^MBA\d\d-0001$/.test(r.card.cardNo) && r.card.photo.startsWith('data:image/jpeg'), 'verified + card');
+ok(sent.line.some(x => x.url.endsWith('/push') && x.body.to === 'U_alice' && x.body.messages[0].type === 'flex'), 'card pushed');
+const rows = G.readRows_('Students');
+ok(rows.length === 1 && rows[0].status === 'ยืนยันแล้ว' && rows[0].student_id === '6612345678' && rows[0].phone === '0812345678', 'row saved');
+ok(api('verifyOtp', { email: 'somying.j@ubu.ac.th', code, profile, photo }).error === 'otp_expired', 'otp single use');
+r = api('status');
+ok(r.state === 'verified' && r.card.nameTh === 'สมหญิง ใจดี', 'status verified');
+
+// second LINE account trying same student id / email
+verifyAs = { sub: 'U_bob', name: 'Bob' };
+ok(api('requestOtp', { email: 'somying.j@ubu.ac.th' }).error === 'email_taken', 'email taken by other LINE');
+api('requestOtp', { email: 'bob@ubu.ac.th' });
+ok(api('verifyOtp', { email: 'bob@ubu.ac.th', code: codeFromMail(), profile, photo }).error === 'sid_taken', 'student id taken');
+
+// re-verify (edit) keeps card number, replaces photo
+verifyAs = { sub: 'U_alice', name: 'Alice' };
+delete cache['otp:U_alice'];
+api('requestOtp', { email: 'somying.j@ubu.ac.th' });
+r = api('verifyOtp', { email: 'somying.j@ubu.ac.th', code: codeFromMail(), profile: { ...profile, cohort: '26' }, photo });
+ok(r.ok && /-0001$/.test(r.card.cardNo) && r.card.cohort === '26' && Object.keys(files).length === 1, 'edit keeps card no, old photo trashed');
+ok(G.readRows_('Students').length === 1, 'no duplicate row');
+
+// revoke
+sheets.Students._data[1][1] = 'ระงับ';
+ok(api('status').state === 'revoked', 'revoked state');
+sheets.Students._data[1][1] = 'ยืนยันแล้ว';
+
+// webhook
+ok(hook([textEv('คำถามที่พบบ่อย')], 'wrong').ok === false, 'webhook key enforced');
+const before = sent.line.length;
+hook([textEv('คำถามที่พบบ่อย')], props.WEBHOOK_KEY);
+let m = lastReply().messages[0];
+ok(sent.line.length === before + 1 && m.type === 'flex' && m.contents.type === 'carousel', 'faq carousel');
+const firstQ = m.contents.contents[0].body.contents[0].action;
+ok(firstQ.type === 'postback' && firstQ.label.length <= 20, 'faq postback label <= 20');
+hook([{ type: 'postback', replyToken: 'rt', source: { type: 'user', userId: 'U_alice' }, postback: { data: firstQ.data } }], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.body.contents[0].text === 'ยืนยันตัวตนนักศึกษาทำอย่างไร', 'faq answer by postback');
+hook([textEv('ไม่ได้รับรหัสเลยค่ะ')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.body.contents[0].text === 'ไม่ได้รับรหัสยืนยันทางอีเมล', 'faq keyword match');
+hook([textEv('ค่าเทอมเท่าไหร่')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].type === 'text' && lastReply().messages[0].quickReply, 'hidden faq not answered → fallback');
+const c2 = sent.line.length; hook([textEv('สวัสดีครับ')], props.WEBHOOK_KEY);
+ok(sent.line.length === c2, 'fallback only once per 6h');
+hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].type === 'text', 'contact placeholder when empty');
+setCfg('OFFICE_PHONE', '045-353-000'); setCfg('OFFICE_PLACE', 'อาคารคณะบริหารศาสตร์');
+sheets.Contacts._data[1] = ['คุณเอ', 'เจ้าหน้าที่ MBA', '0812345678', 'mba.admin', '', true];
+hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
+m = lastReply().messages[0];
+ok(m.contents.type === 'carousel' && m.contents.contents.length === 2, 'contact carousel');
+ok(JSON.stringify(m).includes('tel:045353000') && JSON.stringify(m).includes('https://line.me/ti/p/~mba.admin'), 'tel + line links');
+hook([textEv('ตารางเรียน')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('canva.com'), 'schedule link');
+hook([textEv('เอกสาร')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('drive.google.com'), 'documents link');
+hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].text === 'ยังไม่มีประกาศใหม่ในขณะนี้', 'no news');
+sheets.Announcements._data.push(['2026-12-01', 'ปฐมนิเทศ MBA', 'รายละเอียด', 'https://x.y/1', '', true]);
+hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.type === 'bubble', 'news bubble');
+hook([textEv('บัตรนักศึกษา')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].altText.includes('สมหญิง'), 'card via chat for verified user');
+hook([textEv('บัตรนักศึกษา', 'U_new')], props.WEBHOOK_KEY);
+ok(lastReply().messages[0].contents.footer.contents[0].action.uri === 'https://liff.line.me/1-abc', 'verify link for new user');
+
+// Flex sanity: no empty text, labels within limits, all uris https/tel/mailto
+const walk = (o, f) => { if (o && typeof o === 'object') { f(o); Object.values(o).forEach(v => walk(v, f)); } };
+sent.line.forEach(x => walk(x.body, o => {
+  if (o.type === 'text' && 'text' in o) ok(String(o.text).length > 0, 'non-empty text');
+  if (o.type === 'uri') ok(/^(https:|tel:|mailto:)/.test(o.uri) && o.label.length <= 40, 'uri ok ' + o.uri);
+}));
+console.log('PASS', n, 'checks');

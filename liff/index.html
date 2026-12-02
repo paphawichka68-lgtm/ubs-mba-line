@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>บัตรประจำตัวนักศึกษา · UBS MBA</title>
+<link rel="icon" href="assets/ubs-logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <img src="assets/ubs-logo.png" alt="UBS" class="top-logo">
+  <div><b>UBS MBA</b><span>คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี</span></div>
+</header>
+
+<main>
+  <!-- loading -->
+  <section id="v-loading" class="view on">
+    <div class="spinner"></div><p class="muted center">กำลังโหลด…</p>
+  </section>
+
+  <!-- step 1: form -->
+  <section id="v-form" class="view">
+    <h1>ยืนยันตัวตนนักศึกษา</h1>
+    <p class="muted">กรอกข้อมูลและใช้อีเมลมหาวิทยาลัย <b class="dom">@ubu.ac.th</b> เพื่อรับบัตรประจำตัวนักศึกษาใน LINE</p>
+    <form id="f" novalidate>
+      <label class="photo-pick">
+        <input type="file" id="photo" accept="image/*">
+        <span class="ph" id="phPreview"><svg viewBox="0 0 64 64"><circle cx="32" cy="24" r="12"/><path d="M8 60c0-14 10-22 24-22s24 8 24 22z"/></svg></span>
+        <span class="ph-text"><b>แนบรูปถ่าย</b><small>หน้าตรง เห็นใบหน้าชัดเจน (ถ่ายหรือเลือกจากอัลบั้ม)</small></span>
+      </label>
+      <div class="field"><label for="nameTh">ชื่อ-นามสกุล (ภาษาไทย) *</label><input id="nameTh" autocomplete="name" placeholder="เช่น สมหญิง ใจดี" required></div>
+      <div class="field"><label for="nameEn">ชื่อ-นามสกุล (ภาษาอังกฤษ)</label><input id="nameEn" placeholder="เช่น Somying Jaidee" autocapitalize="words"></div>
+      <div class="row2">
+        <div class="field"><label for="studentId">รหัสนักศึกษา *</label><input id="studentId" inputmode="numeric" placeholder="ตัวเลข" required></div>
+        <div class="field"><label for="cohort">รุ่น</label><input id="cohort" placeholder="เช่น 25"></div>
+      </div>
+      <div class="field"><label for="program">หลักสูตร / แผน *</label><select id="program" required></select></div>
+      <div class="field"><label for="email">อีเมลมหาวิทยาลัย *</label><input id="email" type="email" inputmode="email" autocomplete="email" placeholder="name@ubu.ac.th" required></div>
+      <div class="field"><label for="phone">เบอร์โทรศัพท์</label><input id="phone" type="tel" inputmode="tel" placeholder="08x-xxx-xxxx"></div>
+      <label class="consent"><input type="checkbox" id="consent"><span id="consentText"></span></label>
+      <p class="err" id="formErr"></p>
+      <button class="btn gold" id="btnSend" type="submit">ส่งรหัสยืนยันไปที่อีเมล</button>
+      <button class="btn ghost hide" id="btnCancelEdit" type="button">ยกเลิกการแก้ไข</button>
+    </form>
+  </section>
+
+  <!-- step 2: OTP -->
+  <section id="v-otp" class="view">
+    <h1>กรอกรหัสยืนยัน</h1>
+    <p class="muted">ส่งรหัส 6 หลักไปที่ <b id="otpEmail"></b> แล้ว<br>(ไม่เห็นอีเมล? ดูในโฟลเดอร์ Junk/Spam)</p>
+    <input id="otp" class="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••">
+    <p class="err" id="otpErr"></p>
+    <button class="btn gold" id="btnVerify">ยืนยันและรับบัตร</button>
+    <div class="links">
+      <button class="link" id="btnResend" disabled>ส่งรหัสอีกครั้ง</button>
+      <button class="link" id="btnBack">แก้ไขข้อมูล/อีเมล</button>
+    </div>
+  </section>
+
+  <!-- card -->
+  <section id="v-card" class="view">
+    <p class="ok-banner" id="okBanner">✓ ยืนยันตัวตนสำเร็จ ระบบส่งบัตรเข้าแชทแล้ว</p>
+    <div class="idcard">
+      <div class="band">
+        <img src="assets/ubs-logo.png" alt="" class="band-logo">
+        <div class="school"><b>UBON RATCHATHANI</b><span>BUSINESS SCHOOL</span></div>
+        <span class="chip">MBA</span>
+      </div>
+      <div class="cbody">
+        <img class="cphoto" id="cPhoto" alt="รูปถ่าย">
+        <div class="cinfo">
+          <small>บัตรประจำตัวนักศึกษา</small>
+          <div class="cname" id="cName"></div>
+          <div class="cname-en" id="cNameEn"></div>
+          <div class="kv"><span>รหัสนักศึกษา</span><b id="cSid"></b></div>
+          <div class="kv"><span>หลักสูตร</span><b id="cProg"></b></div>
+          <div class="kv" id="cCohortRow"><span>รุ่น</span><b id="cCohort"></b></div>
+        </div>
+      </div>
+      <div class="cfoot"><span id="cNo"></span><span class="verified">✓ ยืนยันแล้ว</span></div>
+    </div>
+    <p class="muted center small" id="cMeta"></p>
+    <button class="btn gold" id="btnSendCard">ส่งบัตรเข้าแชทอีกครั้ง</button>
+    <button class="btn ghost" id="btnEdit">แก้ไขข้อมูล / เปลี่ยนรูป</button>
+    <button class="btn ghost" id="btnClose">ปิด</button>
+  </section>
+
+  <!-- revoked / error -->
+  <section id="v-msg" class="view">
+    <div class="msg-icon" id="msgIcon">!</div>
+    <h1 id="msgTitle"></h1>
+    <p class="muted" id="msgText"></p>
+    <button class="btn ghost" id="btnMsgClose">ปิด</button>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
