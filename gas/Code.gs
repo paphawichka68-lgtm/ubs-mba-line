@@ -656,8 +656,8 @@ function lineApi_(url, payload, method) {
 
 // ตั้ง Webhook URL (พร้อม ?key=) ให้ LINE อัตโนมัติ — ไม่ต้องคัดลอกคีย์ไปวางเอง
 function registerWebhook() {
-  const url = ScriptApp.getService().getUrl();
-  if (!url) throw new Error('ยังไม่ได้ Deploy เป็น Web app');
+  const url = execUrl_();
+  if (!/\/exec$/.test(url)) throw new Error('ยังไม่ได้ Deploy เป็น Web app (หรือใส่ Script property WEBAPP_URL ที่ลงท้าย /exec)');
   const endpoint = url + '?key=' + prop_('WEBHOOK_KEY');
   lineApi_('https://api.line.me/v2/bot/channel/webhook/endpoint', { endpoint: endpoint }, 'put');
   let test = '';
@@ -826,9 +826,14 @@ function seed_(name, sh) {
   }
 }
 
+// URL ของ Web app (/exec) — ใช้ Script property WEBAPP_URL ถ้ามี เพราะรันจาก editor อาจได้ /dev
+function execUrl_() {
+  if (prop_('WEBAPP_URL')) return prop_('WEBAPP_URL');
+  try { return ScriptApp.getService().getUrl() || ''; } catch (err) { return ''; }
+}
+
 function webhookUrl_() {
-  let url = '';
-  try { url = ScriptApp.getService().getUrl() || ''; } catch (err) { url = ''; }
+  const url = execUrl_();
   return url ? url + '?key=' + prop_('WEBHOOK_KEY') : '(ยังไม่ได้ Deploy เป็น Web app)';
 }
 
