@@ -30,10 +30,10 @@
    - สร้าง *LINE Login channel* → แท็บ LIFF → Add: Size = Full, Endpoint = URL หน้า `liff/` ที่โฮสต์, Scopes = `openid` + `profile`, Add friend option = On → จด **LIFF ID** และ **Channel ID** ของ LINE Login
 3. **Google Sheet + Apps Script** (ใช้บัญชี Google ของสำนักงาน MBA — อีเมล OTP จะส่งจากบัญชีนี้)
    - สร้าง Google Sheet → ส่วนขยาย → Apps Script → วาง `gas/Code.gs` → รัน `setup` (อนุญาตสิทธิ์)
-   - Project Settings → Script properties: `CHANNEL_ACCESS_TOKEN`, `LOGIN_CHANNEL_ID`
+   - Project Settings → Script properties: `CHANNEL_SECRET` + `MESSAGING_CHANNEL_ID` (สคริปต์ออกโทเคนเองอายุ 15 นาที — หรือใส่ `CHANNEL_ACCESS_TOKEN` แบบ long-lived แทน), `LOGIN_CHANNEL_ID` (= Channel ID ของ LINE Login ไม่ใช่ Messaging API), `WEBAPP_URL` (URL /exec)
    - Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone → คัดลอก URL `/exec`
 4. **หน้าเว็บ** แก้ `liff/config.js` (LIFF_ID, API_URL) แล้วโฮสต์โฟลเดอร์ `liff/` (เช่น GitHub Pages)
-5. **Webhook**: LINE Developers → Messaging API → Webhook URL = `<URL /exec>?key=<WEBHOOK_KEY>` (ดูได้จากเมนูชีต *UBS MBA LINE → ตรวจการตั้งค่า*), เปิด Use webhook (ปุ่ม Verify อาจขึ้น 302 จาก Google — ไม่เป็นไร ทดสอบโดยพิมพ์ในแชท)
+5. **Webhook**: เมนูชีต *UBS MBA LINE → ตั้ง Webhook ให้ LINE อัตโนมัติ* (ตั้ง URL + คีย์ผ่าน API), แล้วเปิด Use webhook ใน LINE Developers (ปุ่ม Verify อาจขึ้น 302 จาก Google — ไม่เป็นไร ทดสอบโดยพิมพ์ในแชท)
    OA Manager → ตั้งค่าการตอบกลับ: เปิด Webhook, ปิดข้อความตอบกลับอัตโนมัติของ OA (กันตอบซ้ำ), แชทเปิดได้ถ้าเจ้าหน้าที่จะตอบเอง
 6. กรอกแท็บ **Config** (LIFF_URL, LOGO_URL, SCHEDULE_URL, DOCUMENTS_URL, OFFICE_*), **Contacts**, ติ๊ก "แสดง" FAQ ที่เติมคำตอบแล้ว → เมนู *ตรวจการตั้งค่า* ต้องเป็น ✅
 
