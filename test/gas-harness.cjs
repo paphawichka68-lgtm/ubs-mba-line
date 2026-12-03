@@ -46,7 +46,7 @@ const ctx = {
   console, Date, Math, JSON, RegExp, String, Number, Object, Array, Error, isNaN, parseInt, encodeURIComponent,
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); } }) },
   CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
-  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
   SpreadsheetApp: {
     openById: () => spreadsheet, getActiveSpreadsheet: () => spreadsheet, create: () => spreadsheet,
     newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
@@ -258,5 +258,42 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   before = sent.line.length;
   ctx.sendAnnouncementForSelectedRow();
   ok(sent.line.length === before && /Announcements/.test(alerts[alerts.length - 1]), 'wrong tab refuses');
+}
+// --- auto-send when "แสดง" is ticked ---
+{
+  const ann = sheets.Announcements;
+  const toasts = [];
+  const ev = (row, col) => ({ range: { getSheet: () => ann, getRow: () => row, getColumn: () => col, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast: m => toasts.push(m) } });
+  ann._data.push(['2026-12-03', 'ประกาศใหม่ทดสอบ', 'รายละเอียด', '', '', false]);
+  const r = ann._data.length;
+  let before = sent.line.length;
+  ctx.onAnnouncementEdit(ev(r, 2));
+  ok(sent.line.length === before, 'title edit without tick sends nothing');
+  ann._data[r - 1][5] = true;
+  ctx.onAnnouncementEdit(ev(r, 6));
+  let call = sent.line.slice(before);
+  ok(call.length === 1 && call[0].url.endsWith('/broadcast') && /ประกาศใหม่ทดสอบ/.test(toasts[toasts.length - 1]), 'tick แสดง → broadcast + toast');
+  before = sent.line.length;
+  ctx.onAnnouncementEdit(ev(r, 6));
+  ok(sent.line.length === before, 'already sent → not sent twice');
+  ann._data.push(['2026-12-03', '', '', '', '', true]);
+  before = sent.line.length;
+  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ok(sent.line.length === before, 'tick without title sends nothing');
+  ann._data[ann._data.length - 1][1] = 'หัวข้อมาทีหลัง';
+  ctx.onAnnouncementEdit(ev(ann._data.length, 2));
+  ok(sent.line.length === before + 1, 'title typed after tick → sent');
+  sheets.Config._data.push(['AUTO_ANNOUNCE_TO', 'นักศึกษา', '']);
+  ann._data.push(['2026-12-04', 'เฉพาะนักศึกษา', '', '', '', true]);
+  before = sent.line.length;
+  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ok(sent.line.slice(before)[0].url.endsWith('/multicast'), 'AUTO_ANNOUNCE_TO=นักศึกษา → multicast');
+  sheets.Config._data[sheets.Config._data.length - 1][1] = 'ปิด';
+  ann._data.push(['2026-12-05', 'ปิดอยู่', '', '', '', true]);
+  before = sent.line.length;
+  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ok(sent.line.length === before, 'AUTO_ANNOUNCE_TO=ปิด → nothing');
+  ctx.onAnnouncementEdit({ range: { getSheet: () => sheets.FAQ, getRow: () => 2, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 } });
+  ok(sent.line.length === before, 'other tabs ignored');
 }
 console.log('PASS', n, 'checks');

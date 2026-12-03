@@ -56,6 +56,7 @@ const CONFIG_DEFAULTS = [
   ['OFFICE_EMAIL', '', 'อีเมลสำนักงาน'],
   ['OFFICE_MAP_URL', '', 'ลิงก์ Google Maps'],
   ['MAIL_SENDER_NAME', 'UBS MBA', 'ชื่อผู้ส่งอีเมลรหัสยืนยัน'],
+  ['AUTO_ANNOUNCE_TO', 'ทุกคน', 'ติ๊ก "แสดง" ในแท็บ Announcements แล้วส่งเข้า LINE อัตโนมัติถึง: ทุกคน / นักศึกษา (เฉพาะที่ยืนยันแล้ว) / ปิด'],
   ['FALLBACK_REPLY', 'TRUE', 'TRUE = ตอบอัตโนมัติเมื่อไม่พบคำตอบ (ไม่เกิน 1 ครั้ง/6 ชม./คน)'],
   ['CONSENT_TEXT', 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น', 'ข้อความขอความยินยอม (PDPA) บนหน้ายืนยันตัวตน'],
 ];
@@ -764,6 +765,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('UBS MBA LINE')
     .addItem('ตรวจการตั้งค่า', 'checkSetup')
     .addItem('ตั้ง Webhook ให้ LINE อัตโนมัติ', 'registerWebhook')
+    .addItem('🔔 เปิดส่งประกาศอัตโนมัติ (ติ๊ก "แสดง" = ส่งเข้า LINE)', 'enableAutoAnnounce')
     .addItem('📢 ส่งประกาศ (แถวที่เลือกในแท็บ Announcements) เข้า LINE', 'sendAnnouncementForSelectedRow')
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addSeparator()
@@ -927,21 +929,79 @@ function sendAnnouncementForSelectedRow() {
     (quota ? '\n\n' + quota : ''),
     ui.ButtonSet.YES_NO_CANCEL);
   if (pick === ui.Button.CANCEL || pick === ui.Button.CLOSE) return;
+  if (pick === ui.Button.NO && !students.length) return ui.alert('ยังไม่มีนักศึกษาที่ยืนยันตัวตน — ยังไม่ได้ส่ง');
+  const who = deliverAnnouncement_(sh, row, sentCol, pick === ui.Button.YES ? 'all' : 'students');
+  if (!truthy_(row.show)) sh.getRange(rowIdx, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(true);
+  ui.alert('ส่งแล้ว ✅ ถึง' + who);
+}
+
+// ส่งจริง + ประทับเวลา คืนข้อความว่าส่งถึงใคร (ว่าง = ไม่มีผู้รับ)
+function deliverAnnouncement_(sh, row, sentCol, target) {
   const msg = announcementMessage_(row);
   let who = '';
-  if (pick === ui.Button.YES) {
+  if (target === 'all') {
     lineApi_('https://api.line.me/v2/bot/message/broadcast', { messages: [msg] });
     who = 'เพื่อนทุกคน';
   } else {
-    const ids = students.map(r => str_(r.line_user_id));
-    if (!ids.length) return ui.alert('ยังไม่มีนักศึกษาที่ยืนยันตัวตน — ยังไม่ได้ส่ง');
+    const ids = readRows_('Students').filter(r => str_(r.status) === STATUS_OK && str_(r.line_user_id)).map(r => str_(r.line_user_id));
+    if (!ids.length) return '';
     for (let i = 0; i < ids.length; i += 500) lineApi_('https://api.line.me/v2/bot/message/multicast', { to: ids.slice(i, i + 500), messages: [msg] });
     who = 'นักศึกษาที่ยืนยันแล้ว ' + ids.length + ' คน';
   }
-  const stamp = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') + ' (' + who + ')';
-  sh.getRange(rowIdx, sentCol).setValue(stamp);
-  if (!truthy_(row.show)) sh.getRange(rowIdx, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(true);
+  sh.getRange(row._row, sentCol).setValue(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') + ' (' + who + ')');
   log_('announce', '', str_(row.title) + ' → ' + who);
-  ui.alert('ส่งแล้ว ✅ ถึง' + who);
+  return who;
+}
+
+function autoTarget_(cfg) {
+  const v = str_(cfg.AUTO_ANNOUNCE_TO).toLowerCase();
+  if (/^(ปิด|off|no|false|0)$/.test(v)) return '';
+  return /นักศึกษา|student/.test(v) ? 'students' : 'all';
+}
+
+// ทริกเกอร์ onEdit (แบบติดตั้ง) — ติ๊ก "แสดง" ในแถวที่มีหัวข้อและยังไม่เคยส่ง → ส่งเข้า LINE ทันที
+function onAnnouncementEdit(e) {
+  const sh = e && e.range && e.range.getSheet();
+  if (!sh || sh.getName() !== 'Announcements') return;
+  const showCol = TABLES.Announcements.findIndex(p => p[0] === 'show') + 1;
+  const titleCol = TABLES.Announcements.findIndex(p => p[0] === 'title') + 1;
+  const r0 = e.range.getRow(), c0 = e.range.getColumn();
+  const r1 = r0 + e.range.getNumRows() - 1, c1 = c0 + e.range.getNumColumns() - 1;
+  if (r1 < 2 || (showCol < c0 || showCol > c1) && (titleCol < c0 || titleCol > c1)) return;
+  const target = autoTarget_(getConfig_());
+  if (!target) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    const sentCol = ensureHeader_(sh, 'ส่งเข้า LINE เมื่อ');
+    const rows = readRows_('Announcements').filter(r => r._row >= Math.max(r0, 2) && r._row <= r1);
+    rows.forEach(row => {
+      if (!truthy_(row.show) || !str_(row.title)) return;
+      if (str_(sh.getRange(row._row, sentCol).getDisplayValue())) return;
+      try {
+        const who = deliverAnnouncement_(sh, row, sentCol, target);
+        try { e.source.toast(who ? 'ส่งประกาศ "' + cut_(str_(row.title), 40) + '" ถึง' + who + ' แล้ว' : 'ยังไม่มีนักศึกษาที่ยืนยันตัวตน — ยังไม่ได้ส่ง', 'UBS MBA LINE', 6); } catch (err) { /* no ui */ }
+      } catch (err) {
+        log_('announce_error', '', String(err).slice(0, 300));
+        try { e.source.toast('ส่งไม่สำเร็จ: ' + String(err).slice(0, 120), 'UBS MBA LINE', 10); } catch (e2) { /* no ui */ }
+      }
+    });
+  } finally { lock.releaseLock(); }
+}
+
+// ติดตั้งทริกเกอร์ (กดครั้งเดียว ต้องอนุญาตสิทธิ์ "จัดการทริกเกอร์")
+function enableAutoAnnounce() {
+  if (!readRows_('Config').some(r => str_(r.key) === 'AUTO_ANNOUNCE_TO')) {
+    const d = CONFIG_DEFAULTS.filter(r => r[0] === 'AUTO_ANNOUNCE_TO')[0];
+    sheetOf_('Config').appendRow(d);
+  }
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'onAnnouncementEdit').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('onAnnouncementEdit').forSpreadsheet(SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(prop_('SHEET_ID'))).onEdit().create();
+  const target = autoTarget_(getConfig_());
+  const msg = 'เปิดส่งประกาศอัตโนมัติแล้ว ✅\nติ๊ก "แสดง" ในแท็บ Announcements (แถวที่มีหัวข้อ) → ส่งเข้า LINE ทันที ' +
+    (target === 'all' ? 'ถึงเพื่อนทุกคน' : target === 'students' ? 'ถึงนักศึกษาที่ยืนยันแล้ว' : '(ตอนนี้ปิดไว้ใน Config AUTO_ANNOUNCE_TO)') +
+    '\nแต่ละประกาศส่งครั้งเดียว (ดูคอลัมน์ "ส่งเข้า LINE เมื่อ") — เปลี่ยนผู้รับ/ปิดได้ที่ Config → AUTO_ANNOUNCE_TO';
+  try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
+  return msg;
 }
 
