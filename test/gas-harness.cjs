@@ -21,6 +21,7 @@ function makeSheet(name) {
     getValues() { const p = pad(); return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((p[row - 1 + i] || [])[col - 1 + j] ?? ''))); },
     setFontWeight() { return this; }, setBackground() { return this; }, setFontColor() { return this; },
     setNumberFormat() { return this; }, setDataValidation() { return this; }, insertCheckboxes() { return this; }, getRow() { return row; },
+    setValue(v) { return this.setValues([[v]]); }, getDisplayValue() { return String(this.getValues()[0][0] ?? ''); },
   });
   return {
     _data: data, getName: () => name,
@@ -70,6 +71,8 @@ const ctx = {
       }
       if (url.includes('/bot/info')) return { getResponseCode: () => opts.headers.Authorization === 'Bearer tok' || opts.headers.Authorization === 'Bearer STATELESS' ? 200 : 401, getContentText: () => '{"displayName":"UBS MBA"}' };
       if (url.includes('/bot/info')) return { getResponseCode: () => 200, getContentText: () => '{"displayName":"UBS MBA"}' };
+      if (url.endsWith('/quota')) return { getResponseCode: () => 200, getContentText: () => '{"type":"limited","value":300}' };
+      if (url.endsWith('/quota/consumption')) return { getResponseCode: () => 200, getContentText: () => '{"totalUsage":12}' };
       sent.line.push({ url, body: JSON.parse(opts.payload), auth: opts.headers && opts.headers.Authorization, method: opts.method });
       return { getResponseCode: () => 200, getContentText: () => '{}' };
     },
@@ -226,4 +229,34 @@ const beforeWh = sent.line.length;
 ctx.registerWebhook();
 const put = sent.line.slice(beforeWh).find(x => x.url.endsWith('/webhook/endpoint'));
 ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEBHOOK_KEY) && put.auth === 'Bearer STATELESS', 'registerWebhook PUTs endpoint with key');
+// --- push announcement from sheet menu ---
+{
+  const alerts = []; let answer = 'YES';
+  const ui = { ButtonSet: { YES_NO_CANCEL: 'ync' }, Button: { YES: 'YES', NO: 'NO', CANCEL: 'CANCEL', CLOSE: 'CLOSE' },
+    alert: (...a) => { alerts.push(a.join(' | ')); return a.length > 2 ? answer : 'OK'; } };
+  const ann = sheets.Announcements;
+  let active = { sheet: ann, row: 2 };
+  ctx.SpreadsheetApp.getUi = () => ui;
+  ctx.SpreadsheetApp.getActiveSheet = () => active.sheet;
+  ann.getActiveRange = () => ({ getRow: () => active.row });
+  const annRow = ann._data.findIndex(r => r[1] === 'ปฐมนิเทศ MBA') + 1;
+  active.row = annRow;
+  let before = sent.line.length;
+  ctx.sendAnnouncementForSelectedRow();
+  let call = sent.line.slice(before);
+  ok(call.length === 1 && call[0].url.endsWith('/broadcast') && call[0].body.messages[0].altText.startsWith('📢 ปฐมนิเทศ MBA'), 'broadcast announcement');
+  const sentCol = ann._data[0].indexOf('ส่งเข้า LINE เมื่อ');
+  ok(sentCol >= 0 && /เพื่อนทุกคน/.test(ann._data[annRow - 1][sentCol]), 'sent timestamp written');
+  answer = 'NO'; before = sent.line.length;
+  ctx.sendAnnouncementForSelectedRow();
+  call = sent.line.slice(before);
+  ok(call.length === 1 && call[0].url.endsWith('/multicast') && call[0].body.to.length >= 1 && /เคยส่งแล้ว/.test(alerts[alerts.length - 2]), 'multicast to verified students + resend warning');
+  answer = 'CANCEL'; before = sent.line.length;
+  ctx.sendAnnouncementForSelectedRow();
+  ok(sent.line.length === before, 'cancel sends nothing');
+  active = { sheet: sheets.Students, row: 2 };
+  before = sent.line.length;
+  ctx.sendAnnouncementForSelectedRow();
+  ok(sent.line.length === before && /Announcements/.test(alerts[alerts.length - 1]), 'wrong tab refuses');
+}
 console.log('PASS', n, 'checks');

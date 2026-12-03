@@ -33,7 +33,7 @@ const TABLES = {
     ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
   Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
     ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
-  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง']],
+  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
   Log: [['time', 'เวลา'], ['type', 'ประเภท'], ['user', 'LINE userId'], ['detail', 'รายละเอียด']],
@@ -514,21 +514,23 @@ function scheduleMsg_(ev, cfg) {
   return [{ type: 'flex', altText: 'ตารางเรียน MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
 }
 
+function newsBubble_(r, full) {
+  const b = { type: 'bubble', size: 'kilo' };
+  if (isUrl_(r.image)) b.hero = { type: 'image', url: str_(r.image), size: 'full', aspectRatio: '20:13', aspectMode: 'cover' };
+  const body = [txt_(fmtDate_(r.date, 'd MMM yyyy') || ' ', { size: 'xxs', color: COLOR.gold, weight: 'bold' }), txt_(str_(r.title), { weight: 'bold', size: 'md', color: COLOR.navy, maxLines: 3 })];
+  if (str_(r.detail)) body.push(txt_(str_(r.detail), full ? { size: 'sm', color: COLOR.gray } : { size: 'sm', color: COLOR.gray, maxLines: 6 }));
+  b.body = box_('vertical', body, { spacing: 'sm', paddingAll: '14px' });
+  if (isUrl_(r.link)) b.footer = box_('vertical', [btn_('อ่านต่อ', str_(r.link))], { paddingAll: '10px' });
+  return b;
+}
+
 function newsMsg_(cfg) {
   const rows = readRows_('Announcements').filter(r => truthy_(r.show) && str_(r.title))
     .sort((a, b) => dateNum_(b.date) - dateNum_(a.date)).slice(0, 10);
   if (!rows.length) {
     return [isUrl_(cfg.NEWS_URL) ? linkMsg_('ประกาศคณะฯ', 'ติดตามประกาศล่าสุดของคณะได้ที่ลิงก์ด้านล่าง', cfg.NEWS_URL, 'ดูประกาศทั้งหมด') : textMsg_('ยังไม่มีประกาศใหม่ในขณะนี้')];
   }
-  const bubbles = rows.map(r => {
-    const b = { type: 'bubble', size: 'kilo' };
-    if (isUrl_(r.image)) b.hero = { type: 'image', url: str_(r.image), size: 'full', aspectRatio: '20:13', aspectMode: 'cover' };
-    const body = [txt_(fmtDate_(r.date, 'd MMM yyyy') || ' ', { size: 'xxs', color: COLOR.gold, weight: 'bold' }), txt_(str_(r.title), { weight: 'bold', size: 'md', color: COLOR.navy, maxLines: 3 })];
-    if (str_(r.detail)) body.push(txt_(str_(r.detail), { size: 'sm', color: COLOR.gray, maxLines: 6 }));
-    b.body = box_('vertical', body, { spacing: 'sm', paddingAll: '14px' });
-    if (isUrl_(r.link)) b.footer = box_('vertical', [btn_('อ่านต่อ', str_(r.link))], { paddingAll: '10px' });
-    return b;
-  });
+  const bubbles = rows.map(r => newsBubble_(r));
   if (isUrl_(cfg.NEWS_URL) && bubbles.length < 12) {
     bubbles.push({ type: 'bubble', size: 'kilo', body: box_('vertical', [txt_('ดูประกาศทั้งหมด', { weight: 'bold', color: COLOR.navy, align: 'center' }), btn_('เปิด', str_(cfg.NEWS_URL), { margin: 'md' })], { justifyContent: 'center', paddingAll: '16px' }) });
   }
@@ -762,6 +764,7 @@ function onOpen() {
   SpreadsheetApp.getUi().createMenu('UBS MBA LINE')
     .addItem('ตรวจการตั้งค่า', 'checkSetup')
     .addItem('ตั้ง Webhook ให้ LINE อัตโนมัติ', 'registerWebhook')
+    .addItem('📢 ส่งประกาศ (แถวที่เลือกในแท็บ Announcements) เข้า LINE', 'sendAnnouncementForSelectedRow')
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addSeparator()
     .addItem('ตั้งค่าครั้งแรก / ซ่อมแท็บ', 'setup')
@@ -874,3 +877,71 @@ function resendCardForSelectedRow() {
   push_(str_(st.line_user_id), [cardFlex_(st, getConfig_())]);
   ui.alert('ส่งบัตรให้ ' + str_(st.name_th) + ' แล้ว');
 }
+
+/* ===================== ส่งประกาศเข้า LINE (push) ===================== */
+
+// คอลัมน์ในแถวหัวตาราง (เพิ่มให้ถ้ายังไม่มี เช่น ชีตที่สร้างก่อนมีคอลัมน์นี้)
+function ensureHeader_(sh, label) {
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const head = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(h => String(h).trim());
+  const idx = head.indexOf(label);
+  if (idx >= 0) return idx + 1;
+  const col = head.filter(Boolean).length + 1;
+  sh.getRange(1, col).setValue(label).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
+  return col;
+}
+
+function lineGet_(url) {
+  const res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + accessToken_() }, muteHttpExceptions: true });
+  return res.getResponseCode() === 200 ? JSON.parse(res.getContentText()) : null;
+}
+
+function quotaText_() {
+  const q = lineGet_('https://api.line.me/v2/bot/message/quota');
+  const used = lineGet_('https://api.line.me/v2/bot/message/quota/consumption');
+  if (!q || !used) return '';
+  if (q.type !== 'limited') return 'โควตาข้อความ: ไม่จำกัด';
+  return 'โควตาเดือนนี้: ใช้ไป ' + used.totalUsage + ' / ' + q.value + ' ข้อความ (นับ 1 ข้อความต่อผู้รับ 1 คน)';
+}
+
+function announcementMessage_(row) {
+  return { type: 'flex', altText: cut_('📢 ' + str_(row.title) + (str_(row.detail) ? ' — ' + str_(row.detail) : ''), 400), contents: newsBubble_(row, true) };
+}
+
+// เลือกแถวในแท็บ Announcements แล้วกดเมนู → ยืนยันกลุ่มผู้รับ → ส่ง (มีแจ้งเตือนในไลน์)
+function sendAnnouncementForSelectedRow() {
+  const ui = SpreadsheetApp.getUi();
+  const sh = SpreadsheetApp.getActiveSheet();
+  if (sh.getName() !== 'Announcements') return ui.alert('กรุณาไปที่แท็บ Announcements แล้วคลิกเลือกแถวประกาศที่จะส่งก่อน');
+  const rowIdx = sh.getActiveRange().getRow();
+  const row = readRows_('Announcements').filter(r => r._row === rowIdx)[0];
+  if (!row || !str_(row.title)) return ui.alert('แถวที่เลือกยังไม่มีหัวข้อประกาศ');
+  const sentCol = ensureHeader_(sh, 'ส่งเข้า LINE เมื่อ');
+  const sentBefore = str_(sh.getRange(rowIdx, sentCol).getDisplayValue());
+
+  const students = readRows_('Students').filter(r => str_(r.status) === STATUS_OK && str_(r.line_user_id));
+  const quota = quotaText_();
+  const pick = ui.alert('ส่งประกาศเข้า LINE',
+    'หัวข้อ: ' + str_(row.title) + (sentBefore ? '\n⚠️ ประกาศนี้เคยส่งแล้วเมื่อ ' + sentBefore : '') + '\n\n' +
+    'ส่งถึงใคร?\n• ใช่ (Yes) = เพื่อนทุกคนของ MBA UBU Official\n• ไม่ใช่ (No) = เฉพาะนักศึกษาที่ยืนยันตัวตนแล้ว (' + students.length + ' คน)\n• ยกเลิก = ไม่ส่ง' +
+    (quota ? '\n\n' + quota : ''),
+    ui.ButtonSet.YES_NO_CANCEL);
+  if (pick === ui.Button.CANCEL || pick === ui.Button.CLOSE) return;
+  const msg = announcementMessage_(row);
+  let who = '';
+  if (pick === ui.Button.YES) {
+    lineApi_('https://api.line.me/v2/bot/message/broadcast', { messages: [msg] });
+    who = 'เพื่อนทุกคน';
+  } else {
+    const ids = students.map(r => str_(r.line_user_id));
+    if (!ids.length) return ui.alert('ยังไม่มีนักศึกษาที่ยืนยันตัวตน — ยังไม่ได้ส่ง');
+    for (let i = 0; i < ids.length; i += 500) lineApi_('https://api.line.me/v2/bot/message/multicast', { to: ids.slice(i, i + 500), messages: [msg] });
+    who = 'นักศึกษาที่ยืนยันแล้ว ' + ids.length + ' คน';
+  }
+  const stamp = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') + ' (' + who + ')';
+  sh.getRange(rowIdx, sentCol).setValue(stamp);
+  if (!truthy_(row.show)) sh.getRange(rowIdx, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(true);
+  log_('announce', '', str_(row.title) + ' → ' + who);
+  ui.alert('ส่งแล้ว ✅ ถึง' + who);
+}
+
