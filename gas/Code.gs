@@ -9,7 +9,7 @@
  *      บัตรนักศึกษา / ตารางเรียน / ประกาศคณะฯ / เอกสาร / คำถามที่พบบ่อย / ติดต่อเรา + ตอบ FAQ ตามคำค้น
  *
  * ข้อมูลอยู่ในชีตนี้ (Students, FAQ, Announcements, Contacts, Config, Log) รูปถ่ายอยู่ในโฟลเดอร์ Drive ที่ไม่แชร์สาธารณะ
- * ค่าลับเก็บใน Project Settings → Script properties: CHANNEL_ACCESS_TOKEN, LOGIN_CHANNEL_ID
+ * ค่าลับเก็บใน Project Settings → Script properties: CHANNEL_SECRET + MESSAGING_CHANNEL_ID (หรือ CHANNEL_ACCESS_TOKEN), LOGIN_CHANNEL_ID
  */
 
 const TZ = 'Asia/Bangkok';
@@ -623,14 +623,49 @@ function push_(to, messages) {
   lineApi_('https://api.line.me/v2/bot/message/push', { to: to, messages: messages.slice(0, 5) });
 }
 
-function lineApi_(url, payload) {
-  const token = prop_('CHANNEL_ACCESS_TOKEN');
-  if (!token) throw new Error('ยังไม่ได้ตั้งค่า CHANNEL_ACCESS_TOKEN');
+// โทเคน: ใช้ CHANNEL_ACCESS_TOKEN (long-lived) ถ้ามี ไม่งั้นออก stateless token (อายุ 15 นาที) จาก
+// MESSAGING_CHANNEL_ID + CHANNEL_SECRET แล้วแคชไว้ 14 นาที — ไม่ต้องคัดลอกโทเคนยาวมาวาง
+function accessToken_() {
+  const longLived = prop_('CHANNEL_ACCESS_TOKEN');
+  const secret = prop_('CHANNEL_SECRET') || (/^[0-9a-f]{32}$/.test(longLived) ? longLived : '');
+  if (longLived && longLived !== secret) return longLived;
+  const channelId = prop_('MESSAGING_CHANNEL_ID');
+  if (!secret || !channelId) throw new Error('ยังไม่ได้ตั้งค่า CHANNEL_SECRET + MESSAGING_CHANNEL_ID (หรือ CHANNEL_ACCESS_TOKEN)');
+  const cache = CacheService.getScriptCache();
+  const cached = cache.get('line_stateless_token');
+  if (cached) return cached;
+  const res = UrlFetchApp.fetch('https://api.line.me/oauth2/v3/token', {
+    method: 'post', muteHttpExceptions: true,
+    payload: { grant_type: 'client_credentials', client_id: channelId, client_secret: secret },
+  });
+  if (res.getResponseCode() !== 200) throw new Error('ออกโทเคน LINE ไม่ได้ ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 300));
+  const tok = JSON.parse(res.getContentText()).access_token;
+  cache.put('line_stateless_token', tok, 840);
+  return tok;
+}
+
+function lineApi_(url, payload, method) {
+  const token = accessToken_();
   const res = UrlFetchApp.fetch(url, {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    method: method || 'post', contentType: 'application/json', muteHttpExceptions: true,
     headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(payload),
   });
   if (res.getResponseCode() !== 200) throw new Error('LINE API ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 500));
+  return res.getContentText() ? JSON.parse(res.getContentText()) : {};
+}
+
+// ตั้ง Webhook URL (พร้อม ?key=) ให้ LINE อัตโนมัติ — ไม่ต้องคัดลอกคีย์ไปวางเอง
+function registerWebhook() {
+  const url = ScriptApp.getService().getUrl();
+  if (!url) throw new Error('ยังไม่ได้ Deploy เป็น Web app');
+  const endpoint = url + '?key=' + prop_('WEBHOOK_KEY');
+  lineApi_('https://api.line.me/v2/bot/channel/webhook/endpoint', { endpoint: endpoint }, 'put');
+  let test = '';
+  try { const r = lineApi_('https://api.line.me/v2/bot/channel/webhook/test', { endpoint: endpoint }); test = JSON.stringify({ success: r.success, statusCode: r.statusCode, reason: r.reason }); } catch (err) { test = String(err).slice(0, 200); }
+  const msg = 'ตั้ง Webhook URL ให้ LINE แล้ว (มีคีย์ลับต่อท้าย)\nผลทดสอบจาก LINE: ' + test + '\n(ถ้าเป็น 302 จาก Google ถือว่าปกติ)\nอย่าลืมเปิด "Use webhook" ใน LINE Developers';
+  try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
+  Logger.log(msg.replace(/key=\w+/, 'key=…'));
+  return msg;
 }
 
 /* ========================= Flex helpers =============================== */
@@ -726,6 +761,7 @@ function log_(type, user, detail) {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('UBS MBA LINE')
     .addItem('ตรวจการตั้งค่า', 'checkSetup')
+    .addItem('ตั้ง Webhook ให้ LINE อัตโนมัติ', 'registerWebhook')
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addSeparator()
     .addItem('ตั้งค่าครั้งแรก / ซ่อมแท็บ', 'setup')
@@ -803,11 +839,13 @@ function checkSetup() {
   ok(!!prop_('PHOTO_FOLDER_ID'), 'โฟลเดอร์รูปถ่ายใน Drive');
   ok(!!prop_('LOGIN_CHANNEL_ID'), 'Script property LOGIN_CHANNEL_ID (Channel ID ของ LINE Login ที่มี LIFF)');
   let bot = '';
-  if (prop_('CHANNEL_ACCESS_TOKEN')) {
-    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: { Authorization: 'Bearer ' + prop_('CHANNEL_ACCESS_TOKEN') }, muteHttpExceptions: true });
+  let tok = '';
+  try { tok = accessToken_(); } catch (err) { ok(false, String(err.message || err)); }
+  if (tok) {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/info', { headers: { Authorization: 'Bearer ' + tok }, muteHttpExceptions: true });
     if (res.getResponseCode() === 200) bot = JSON.parse(res.getContentText()).displayName;
-    ok(res.getResponseCode() === 200, 'CHANNEL_ACCESS_TOKEN ใช้งานได้' + (bot ? ' (บัญชี: ' + bot + ')' : ' — โทเคนไม่ถูกต้อง'));
-  } else ok(false, 'Script property CHANNEL_ACCESS_TOKEN');
+    ok(res.getResponseCode() === 200, 'เชื่อม LINE Messaging API ได้' + (bot ? ' (บัญชี: ' + bot + ')' : ' — โทเคนไม่ถูกต้อง'));
+  }
   const cfg = getConfig_();
   ok(isUrl_(cfg.LIFF_URL), 'Config: LIFF_URL');
   const progs = programs_(cfg);
@@ -817,7 +855,7 @@ function checkSetup() {
   lines.push('Webhook URL (ใส่ใน LINE Developers): ' + webhookUrl_());
   const msg = lines.join('\n');
   try { SpreadsheetApp.getUi().alert('UBS MBA LINE – ตรวจการตั้งค่า', msg, SpreadsheetApp.getUi().ButtonSet.OK); } catch (err) { /* รันจาก editor */ }
-  Logger.log(msg);
+  Logger.log(msg.replace(/key=\w+/, 'key=…'));
   return msg;
 }
 

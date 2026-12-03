@@ -63,8 +63,14 @@ const ctx = {
         const ok = opts.payload.id_token === 'good';
         return { getResponseCode: () => ok ? 200 : 400, getContentText: () => JSON.stringify(ok ? verifyAs : { error: 'invalid' }) };
       }
+      if (url.includes('oauth2/v3/token')) {
+        sent.tokenReqs = (sent.tokenReqs || 0) + 1;
+        const good = opts.payload.client_secret === '0123456789abcdef0123456789abcdef' && opts.payload.client_id === '2012960292';
+        return { getResponseCode: () => good ? 200 : 400, getContentText: () => good ? '{"access_token":"STATELESS","expires_in":900}' : '{"error":"invalid_client"}' };
+      }
+      if (url.includes('/bot/info')) return { getResponseCode: () => opts.headers.Authorization === 'Bearer tok' || opts.headers.Authorization === 'Bearer STATELESS' ? 200 : 401, getContentText: () => '{"displayName":"UBS MBA"}' };
       if (url.includes('/bot/info')) return { getResponseCode: () => 200, getContentText: () => '{"displayName":"UBS MBA"}' };
-      sent.line.push({ url, body: JSON.parse(opts.payload) });
+      sent.line.push({ url, body: JSON.parse(opts.payload), auth: opts.headers && opts.headers.Authorization, method: opts.method });
       return { getResponseCode: () => 200, getContentText: () => '{}' };
     },
   },
@@ -206,4 +212,18 @@ sent.line.forEach(x => walk(x.body, o => {
   if (o.type === 'text' && 'text' in o) ok(String(o.text).length > 0, 'non-empty text');
   if (o.type === 'uri') ok(/^(https:|tel:|mailto:)/.test(o.uri) && o.label.length <= 40, 'uri ok ' + o.uri);
 }));
+// --- stateless token from channel secret + auto webhook registration ---
+delete props.CHANNEL_ACCESS_TOKEN;
+props.CHANNEL_SECRET = '0123456789abcdef0123456789abcdef'; props.MESSAGING_CHANNEL_ID = '2012960292';
+for (const k in cache) delete cache[k];
+ok(ctx.accessToken_() === 'STATELESS' && ctx.accessToken_() === 'STATELESS' && sent.tokenReqs === 1, 'stateless token issued once then cached');
+ok(/เชื่อม LINE Messaging API ได้/.test(ctx.checkSetup()), 'checkSetup ok with channel secret');
+// secret pasted into CHANNEL_ACCESS_TOKEN by mistake still works
+delete props.CHANNEL_SECRET; props.CHANNEL_ACCESS_TOKEN = '0123456789abcdef0123456789abcdef';
+for (const k in cache) delete cache[k];
+ok(ctx.accessToken_() === 'STATELESS', '32-hex secret in CHANNEL_ACCESS_TOKEN treated as secret');
+const beforeWh = sent.line.length;
+ctx.registerWebhook();
+const put = sent.line.slice(beforeWh).find(x => x.url.endsWith('/webhook/endpoint'));
+ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEBHOOK_KEY) && put.auth === 'Bearer STATELESS', 'registerWebhook PUTs endpoint with key');
 console.log('PASS', n, 'checks');
