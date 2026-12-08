@@ -46,5 +46,5 @@
 - รูปถ่ายเก็บใน Drive แบบไม่แชร์ ส่งให้เฉพาะเจ้าของบัตรผ่าน API
 
 ## ทดสอบ
-- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (153 checks)
+- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (183 checks)
 - เปิด `liff/index.html?mock=1` (หรือ `?mock=verified`) ดูหน้าตาโดยไม่ต่อ LINE, รหัส OTP จำลอง = 123456

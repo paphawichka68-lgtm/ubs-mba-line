@@ -175,6 +175,11 @@ hook([{ type: 'postback', replyToken: 'rt', source: { type: 'user', userId: 'U_a
 ok(lastReply().messages[0].contents.body.contents[0].text === 'ยืนยันตัวตนนักศึกษาทำอย่างไร', 'faq answer by postback');
 hook([textEv('ไม่ได้รับรหัสเลยค่ะ')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.body.contents[0].text === 'ไม่ได้รับรหัสยืนยันทางอีเมล', 'faq keyword match');
+hook([textEv('ขอแผนที่มหาลัยหน่อย')], props.WEBHOOK_KEY);
+{ const b = lastReply().messages[0].contents;
+  ok(b.hero && b.hero.url.endsWith('ubu_map_3d.jpg') && b.hero.action.uri === b.hero.url && b.footer.contents[0].action.uri === b.hero.url, 'image link faq → hero image + full-size button'); }
+hook([textEv('ใช้ gmail ได้ไหม')], props.WEBHOOK_KEY);
+ok(!lastReply().messages[0].contents.hero, 'non-image faq has no hero');
 hook([textEv('ค่าเทอมเท่าไหร่')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].type === 'text' && lastReply().messages[0].quickReply, 'hidden faq not answered → fallback');
 const c2 = sent.line.length; hook([textEv('สวัสดีครับ')], props.WEBHOOK_KEY);

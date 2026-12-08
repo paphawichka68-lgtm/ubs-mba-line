@@ -71,6 +71,7 @@ const FAQ_SEED = [
   ['การเรียน', 'ค่าธรรมเนียมการศึกษาและการชำระเงิน', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'ค่าเทอม,ค่าธรรมเนียม,ชำระเงิน,จ่ายเงิน', '', false, 7],
   ['การเรียน', 'การสอบประมวลความรู้ / การค้นคว้าอิสระ (IS)', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'สอบประมวล,comprehensive,การค้นคว้าอิสระ', '', false, 8],
   ['การเรียน', 'การลงทะเบียนเรียนและเพิ่ม-ถอนรายวิชา', '(เจ้าหน้าที่กรุณาใส่คำตอบ แล้วติ๊ก "แสดง")', 'ลงทะเบียนเรียน,เพิ่มถอน,ถอนวิชา', '', false, 9],
+  ['สถานที่', 'แผนที่มหาวิทยาลัยอุบลราชธานี', 'แผนที่บริเวณโซนการศึกษา มหาวิทยาลัยอุบลราชธานี กดที่รูปเพื่อเปิดขนาดเต็มแล้วซูมดูอาคารได้', 'แผนที่,map,ทางไป,ไปยังไง,อยู่ตรงไหน,อยู่ที่ไหน,ตึก,อาคาร,ที่ตั้ง,ผังมหาวิทยาลัย', 'https://www.ubu.ac.th/images/map/ubu_map_3d.jpg', true, 10],
 ];
 
 class UserError extends Error {
@@ -466,7 +467,12 @@ function faqMenuMsg_() {
 function faqAnswerMsg_(r) {
   const body = [txt_(str_(r.question), { weight: 'bold', size: 'md', color: COLOR.navy }), { type: 'separator', margin: 'md' }, txt_(str_(r.answer), { size: 'sm', color: '#333333', margin: 'md' })];
   const b = { type: 'bubble', size: 'mega', body: box_('vertical', body, { paddingAll: '16px' }) };
-  if (isUrl_(r.link)) b.footer = box_('vertical', [btn_('เปิดลิงก์ที่เกี่ยวข้อง', str_(r.link))], { paddingAll: '12px' });
+  const link = str_(r.link);
+  if (isImageUrl_(link)) {
+    // ลิงก์เป็นรูป (เช่น แผนที่) → โชว์รูปในคำตอบ กดแล้วเปิดรูปเต็มเพื่อซูม
+    b.hero = { type: 'image', url: link, size: 'full', aspectRatio: '175:124', aspectMode: 'fit', backgroundColor: '#FFFFFF', action: { type: 'uri', label: 'ดูรูปขนาดเต็ม', uri: link } };
+    b.footer = box_('vertical', [btn_('ดูรูปขนาดเต็ม (ซูมได้)', link)], { paddingAll: '12px' });
+  } else if (isUrl_(link)) b.footer = box_('vertical', [btn_('เปิดลิงก์ที่เกี่ยวข้อง', link)], { paddingAll: '12px' });
   return Object.assign({ type: 'flex', altText: cut_('ตอบ: ' + str_(r.question), 400), contents: b }, quick_([['คำถามอื่น ๆ', 'คำถามที่พบบ่อย'], ['ติดต่อเจ้าหน้าที่', 'ติดต่อเรา']]));
 }
 
@@ -686,6 +692,7 @@ function str_(v) { return v == null ? '' : (v instanceof Date ? fmtDate_(v) : St
 function list_(v) { return str_(v).split(/[,\n]/).map(s => s.trim()).filter(Boolean); }
 function truthy_(v) { return v === true || /^(true|1|yes|y|ใช่|แสดง)$/i.test(str_(v)); }
 function isUrl_(v) { return /^https:\/\/\S+$/i.test(str_(v)); }
+function isImageUrl_(v) { return isUrl_(v) && /\.(jpe?g|png)(\?\S*)?$/i.test(str_(v)); }
 function cut_(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function telOf_(v) { return str_(v).replace(/[^\d+]/g, ''); }
 function hex_(bytes) { return bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join(''); }
