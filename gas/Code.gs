@@ -33,7 +33,7 @@ const TABLES = {
     ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
   Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
     ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
-  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ']],
+  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
   Log: [['time', 'เวลา'], ['type', 'ประเภท'], ['user', 'LINE userId'], ['detail', 'รายละเอียด']],
@@ -48,7 +48,8 @@ const CONFIG_DEFAULTS = [
   ['SCHEDULE_URL', '', 'ลิงก์ตารางเรียนรวม (ใช้เมื่อหลักสูตรนั้นไม่มีลิงก์ในแท็บ Programs)'],
   ['SCHEDULE_IMAGE_URL', '', '(ไม่บังคับ) ลิงก์รูปตารางเรียน .png/.jpg แบบ https เพื่อโชว์รูปในแชท'],
   ['DOCUMENTS_URL', '', 'ลิงก์ Google Drive โฟลเดอร์คำร้อง/เอกสาร'],
-  ['NEWS_URL', '', '(ไม่บังคับ) ลิงก์หน้าประกาศ เช่น เพจ Facebook คณะ'],
+  ['NEWS_URL', '', '(ไม่บังคับ) ลิงก์หน้าประกาศ เช่น เพจ Facebook คณะ หรือโฟลเดอร์ Google Drive ประกาศ'],
+  ['NEWS_FOLDER_SYNC', 'แสดง', 'ถ้า NEWS_URL เป็นโฟลเดอร์ Drive: ไฟล์ใหม่ในโฟลเดอร์ขึ้นเป็นประกาศเอง — แสดง (ขึ้นในเมนูประกาศ) / แสดงและส่ง (ส่งเข้า LINE ตาม AUTO_ANNOUNCE_TO ด้วย) / ปิด'],
   ['OFFICE_NAME', 'สำนักงานหลักสูตร MBA คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี', 'ชื่อสำนักงานในข้อความติดต่อเรา'],
   ['OFFICE_PLACE', '', 'สถานที่ติดต่อ เช่น อาคาร/ห้อง'],
   ['OFFICE_HOURS', '', 'เวลาทำการ'],
@@ -532,6 +533,7 @@ function newsBubble_(r, full) {
 }
 
 function newsMsg_(cfg) {
+  maybeSyncNews_(cfg);
   const rows = readRows_('Announcements').filter(r => truthy_(r.show) && str_(r.title))
     .sort((a, b) => dateNum_(b.date) - dateNum_(a.date)).slice(0, 10);
   if (!rows.length) {
@@ -774,6 +776,7 @@ function onOpen() {
     .addItem('ตั้ง Webhook ให้ LINE อัตโนมัติ', 'registerWebhook')
     .addItem('🔔 เปิดส่งประกาศอัตโนมัติ (ติ๊ก "แสดง" = ส่งเข้า LINE)', 'enableAutoAnnounce')
     .addItem('📢 ส่งประกาศ (แถวที่เลือกในแท็บ Announcements) เข้า LINE', 'sendAnnouncementForSelectedRow')
+    .addItem('🔄 ดึงประกาศจากโฟลเดอร์ Drive ตอนนี้ + ตั้งให้ดึงเองทุก 15 นาที', 'enableNewsSync')
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addSeparator()
     .addItem('ตั้งค่าครั้งแรก / ซ่อมแท็บ', 'setup')
@@ -1012,3 +1015,121 @@ function enableAutoAnnounce() {
   return msg;
 }
 
+/* ============== ประกาศจากโฟลเดอร์ Google Drive (NEWS_URL) ============== */
+// แอดมินแค่อัปโหลดไฟล์ลงโฟลเดอร์ "ประกาศ" → ระบบเพิ่มแถวในแท็บ Announcements ให้เอง
+// (ชื่อไฟล์ = หัวข้อ, วันที่สร้างไฟล์ = วันที่, ลิงก์ไฟล์ = ปุ่มอ่านต่อ) ไฟล์ที่ถูกลบ/ย้ายออก → เอาติ๊ก "แสดง" ออก
+// แก้หัวข้อ/รายละเอียดในชีตได้ ระบบไม่เขียนทับ
+
+function driveFolderId_(url) {
+  const m = /\/folders\/([\w-]{10,})/.exec(str_(url)) || (/drive\.google\.com/.test(str_(url)) && /[?&]id=([\w-]{10,})/.exec(str_(url)));
+  return m ? m[1] : '';
+}
+
+function newsSyncMode_(cfg) {
+  const v = str_(cfg.NEWS_FOLDER_SYNC).toLowerCase();
+  if (!v || /^(ปิด|off|no|false|0)$/.test(v)) return '';
+  return /ส่ง|send|push/.test(v) ? 'push' : 'show';
+}
+
+// แถวว่างแรก (ช่องติ๊กที่ยังไม่ติ๊ก = FALSE นับเป็นว่าง เพราะ setup ใส่ช่องติ๊กไว้ล่วงหน้า 200 แถว)
+function firstFreeRow_(sh) {
+  const v = sh.getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (v[i].every(c => c === '' || c === false || c === null)) return i + 1;
+  return v.length + 1;
+}
+
+function folderFiles_(folder, depth, out) {
+  const it = folder.getFiles();
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) out.push(f); }
+  if (depth > 0) { const sub = folder.getFolders(); while (sub.hasNext()) folderFiles_(sub.next(), depth - 1, out); }
+  return out;
+}
+
+// คืน { added, hidden, sent } หรือ null ถ้าไม่ได้ดึง (ปิดอยู่ / ไม่ใช่โฟลเดอร์ / มีอีกงานดึงอยู่)
+function syncNewsFolder_(cfg, allowPush) {
+  const mode = newsSyncMode_(cfg), folderId = driveFolderId_(cfg.NEWS_URL);
+  if (!mode || !folderId) return null;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(allowPush ? 20000 : 3000)) return null;
+  try {
+    const sh = sheetOf_('Announcements');
+    const label = p => TABLES.Announcements.filter(x => x[0] === p)[0][1];
+    const srcCol = ensureHeader_(sh, label('source'));
+    const sentCol = ensureHeader_(sh, label('sent_at'));
+    const showCol = TABLES.Announcements.findIndex(p => p[0] === 'show') + 1;
+    const rows = readRows_('Announcements');
+    const srcOf = r => (/^drive:([\w-]+)$/i.exec(str_(r.source)) || [])[1] || '';
+    const known = {};
+    rows.forEach(r => { if (srcOf(r)) known[srcOf(r)] = r; });
+
+    const files = folderFiles_(DriveApp.getFolderById(folderId), 2, []);
+    const live = {};
+    const res = { added: 0, hidden: 0, sent: 0 };
+    files.sort((a, b) => a.getDateCreated() - b.getDateCreated()).forEach(f => {
+      const id = f.getId();
+      live[id] = true;
+      if (known[id]) return;
+      const at = firstFreeRow_(sh);
+      writeRow_('Announcements', {
+        date: f.getDateCreated(), title: f.getName().replace(/\.[a-z0-9]{2,5}$/i, ''), detail: str_(f.getDescription()),
+        link: f.getUrl(), image: '', show: true, sent_at: '', source: 'Drive:' + id,
+      }, at);
+      try { sh.getRange(at, showCol).insertCheckboxes().setValue(true); } catch (err) { /* ไม่มีช่องติ๊กก็ใช้ TRUE ได้ */ }
+      res.added++;
+    });
+    rows.forEach(r => {
+      if (srcOf(r) && !live[srcOf(r)] && truthy_(r.show)) { sh.getRange(r._row, showCol).setValue(false); res.hidden++; }
+    });
+
+    // ส่งเข้า LINE เฉพาะโหมด "แสดงและส่ง" + ไฟล์ที่สร้างหลังเปิดโหมดนี้ + ยังไม่เคยส่ง
+    const target = autoTarget_(cfg);
+    const since = Number(prop_('NEWS_SYNC_SINCE')) || 0;
+    if (allowPush && mode === 'push' && target && since) {
+      readRows_('Announcements').forEach(r => {
+        if (!srcOf(r) || !live[srcOf(r)] || !truthy_(r.show) || !str_(r.title) || dateNum_(r.date) < since) return;
+        if (str_(sh.getRange(r._row, sentCol).getDisplayValue())) return;
+        try { if (deliverAnnouncement_(sh, r, sentCol, target)) res.sent++; } catch (err) { log_('announce_error', '', String(err).slice(0, 300)); }
+      });
+    }
+    if (res.added || res.hidden || res.sent) log_('news_sync', '', JSON.stringify(res));
+    return res;
+  } finally { lock.releaseLock(); }
+}
+
+// ตอนนักศึกษากดเมนูประกาศ: ดึงไม่เกิน 1 ครั้ง/5 นาที (ไม่ส่งข้อความเข้า LINE จากตรงนี้)
+function maybeSyncNews_(cfg) {
+  if (!newsSyncMode_(cfg) || !driveFolderId_(cfg.NEWS_URL)) return;
+  const cache = CacheService.getScriptCache();
+  if (cache.get('news_sync')) return;
+  cache.put('news_sync', '1', 300);
+  try { syncNewsFolder_(cfg, false); } catch (err) { log_('news_sync_error', '', String(err).slice(0, 300)); }
+}
+
+// ทริกเกอร์ตามเวลา (ทุก 15 นาที)
+function syncNewsFolder() { return syncNewsFolder_(getConfig_(), true); }
+
+// เมนูชีต: ดึงทันที + ตั้งทริกเกอร์ทุก 15 นาที
+function enableNewsSync() {
+  const cfg = getConfig_();
+  if (!readRows_('Config').some(r => str_(r.key) === 'NEWS_FOLDER_SYNC')) {
+    sheetOf_('Config').appendRow(CONFIG_DEFAULTS.filter(r => r[0] === 'NEWS_FOLDER_SYNC')[0]);
+  }
+  let msg;
+  if (!driveFolderId_(cfg.NEWS_URL)) {
+    msg = 'ใส่ลิงก์โฟลเดอร์ Google Drive ประกาศใน Config → NEWS_URL ก่อน (รูปแบบ https://drive.google.com/drive/folders/...)';
+  } else {
+    if (!prop_('NEWS_SYNC_SINCE')) PropertiesService.getScriptProperties().setProperty('NEWS_SYNC_SINCE', String(Date.now()));
+    ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'syncNewsFolder').forEach(t => ScriptApp.deleteTrigger(t));
+    ScriptApp.newTrigger('syncNewsFolder').timeBased().everyMinutes(15).create();
+    const res = syncNewsFolder_(cfg, true);
+    const mode = newsSyncMode_(cfg);
+    msg = 'ดึงประกาศจากโฟลเดอร์ Drive แล้ว ✅' +
+      (res ? '\nเพิ่มใหม่ ' + res.added + ' รายการ, ซ่อน (ไฟล์ถูกลบ) ' + res.hidden + ' รายการ' + (res.sent ? ', ส่งเข้า LINE ' + res.sent + ' รายการ' : '') : '') +
+      '\n\nต่อจากนี้ระบบดึงเองทุก 15 นาที และทุกครั้งที่มีคนกดเมนู "ประกาศคณะฯ"' +
+      (mode === 'push' ? '\nโหมด: แสดงและส่ง — ไฟล์ใหม่จะถูกส่งเข้า LINE ตาม AUTO_ANNOUNCE_TO (ไฟล์ที่มีอยู่ก่อนเปิดโหมดนี้ไม่ส่ง)'
+        : mode ? '\nโหมด: แสดง — ขึ้นในเมนูประกาศ ไม่ส่งแจ้งเตือน (อยากส่ง: เลือกแถว → เมนู 📢 หรือเปลี่ยน Config NEWS_FOLDER_SYNC เป็น "แสดงและส่ง")'
+        : '\n(ตอนนี้ Config NEWS_FOLDER_SYNC = ปิด จึงยังไม่ดึง)');
+  }
+  try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
+  return msg;
+}

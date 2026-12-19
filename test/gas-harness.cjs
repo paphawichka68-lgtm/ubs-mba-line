@@ -301,4 +301,75 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ctx.onAnnouncementEdit({ range: { getSheet: () => sheets.FAQ, getRow: () => 2, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 } });
   ok(sent.line.length === before, 'other tabs ignored');
 }
+// --- announcements synced from a Drive folder (NEWS_URL) ---
+{
+  const ann = sheets.Announcements;
+  const mk = (id, name, created) => ({ getId: () => id, getName: () => name, getDateCreated: () => new Date(created), getDescription: () => '', getUrl: () => 'https://drive.google.com/file/d/' + id + '/view', isTrashed: () => false });
+  const iter = a => { let i = 0; return { hasNext: () => i < a.length, next: () => a[i++] }; };
+  let newsFiles = [mk('FILE_A', 'ประกาศ มอบ. ปฏิทินการศึกษา ปีการศึกษา 2569.pdf', '2026-12-17T04:11:08Z')];
+  const subFiles = [mk('FILE_S', 'ประกาศย่อย.png', '2026-12-10T00:00:00Z')];
+  const origGet = ctx.DriveApp.getFolderById;
+  ctx.DriveApp.getFolderById = id => id === 'NEWSFOLDER1234'
+    ? { getFiles: () => iter(newsFiles), getFolders: () => iter([{ getFiles: () => iter(subFiles), getFolders: () => iter([]) }]) }
+    : origGet(id);
+  const triggers = [];
+  ctx.ScriptApp.getProjectTriggers = () => triggers.slice();
+  ctx.ScriptApp.deleteTrigger = t => triggers.splice(triggers.indexOf(t), 1);
+  ctx.ScriptApp.newTrigger = fn => ({ timeBased: () => ({ everyMinutes: m => ({ create: () => { const t = { getHandlerFunction: () => fn, m }; triggers.push(t); return t; } }) }) });
+  for (const k in cache) delete cache[k];
+  // no Drive folder in NEWS_URL → nothing happens
+  setCfg('NEWS_URL', 'https://www.facebook.com/ubs');
+  const rows0 = ann._data.length;
+  hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
+  ok(ann._data.length === rows0, 'non-Drive NEWS_URL → no sync');
+  // Drive folder: blank checkbox rows (FALSE) are reused, not appended after
+  setCfg('NEWS_URL', 'https://drive.google.com/drive/folders/NEWSFOLDER1234?usp=drive_link');
+  ann._data.push(['', '', '', '', '', false], ['', '', '', '', '', false]);
+  const freeRow = ann._data.length - 1;
+  for (const k in cache) delete cache[k];
+  let before = sent.line.length;
+  hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
+  const srcCol = ann._data[0].indexOf('ที่มา (ไฟล์ Drive)');
+  const synced = ann._data.filter(r => /^Drive:/.test(r[srcCol] || ''));
+  ok(srcCol > 0 && synced.length === 2, 'tap ประกาศคณะฯ syncs folder + subfolder files');
+  ok(ann._data[freeRow - 1][srcCol] === 'Drive:FILE_S' && ann._data[freeRow][srcCol] === 'Drive:FILE_A', 'synced rows fill blank checkbox rows, oldest first');
+  ok(ann._data[freeRow][1] === 'ประกาศ มอบ. ปฏิทินการศึกษา ปีการศึกษา 2569' && ann._data[freeRow][5] === true, 'title = file name without .pdf, ticked');
+  const reply = JSON.stringify(sent.line.slice(before));
+  ok(sent.line.slice(before).every(x => x.url.endsWith('/reply')) && reply.includes('ปฏิทินการศึกษา') && reply.includes('drive.google.com/file/d/FILE_A'), 'reply shows synced file with read-more link, no push');
+  // throttled: second tap within 5 min doesn't re-read Drive; idempotent anyway
+  newsFiles.push(mk('FILE_B', 'ประกาศใหม่.pdf', '2026-12-18T00:00:00Z'));
+  hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
+  ok(!ann._data.some(r => r[srcCol] === 'Drive:FILE_B'), 'sync throttled to once per 5 min on taps');
+  // staff edit title → not overwritten; menu sync adds new file, installs trigger, show mode doesn't push
+  ann._data[freeRow][1] = 'ปฏิทินการศึกษา 2569 (แก้โดยเจ้าหน้าที่)';
+  ctx.SpreadsheetApp.getUi = () => ({ alert: () => 'OK' });
+  before = sent.line.length;
+  let msg = ctx.enableNewsSync();
+  ok(/เพิ่มใหม่ 1 รายการ/.test(msg) && triggers.length === 1 && triggers[0].getHandlerFunction() === 'syncNewsFolder' && triggers[0].m === 15, 'menu: sync now + 15-min trigger');
+  ok(ann._data[freeRow][1] === 'ปฏิทินการศึกษา 2569 (แก้โดยเจ้าหน้าที่)', 'staff title edit kept');
+  ok(sent.line.length === before, 'mode แสดง → no push');
+  ok(sheets.Config._data.some(r => r[0] === 'NEWS_FOLDER_SYNC'), 'Config row NEWS_FOLDER_SYNC added');
+  ctx.enableNewsSync();
+  ok(triggers.length === 1, 'trigger not duplicated');
+  // file removed from folder → unticked
+  newsFiles = newsFiles.filter(f => f.getId() !== 'FILE_A');
+  ctx.syncNewsFolder();
+  ok(ann._data[freeRow][5] === false, 'removed file → แสดง unticked');
+  // push mode: only files created after NEWS_SYNC_SINCE, once
+  sheets.Config._data.find(r => r[0] === 'NEWS_FOLDER_SYNC')[1] = 'แสดงและส่ง';
+  sheets.Config._data.filter(r => r[0] === 'AUTO_ANNOUNCE_TO').forEach(r => { r[1] = 'ทุกคน'; });
+  props.NEWS_SYNC_SINCE = String(Date.parse('2026-12-18T12:00:00Z'));
+  newsFiles.push(mk('FILE_C', 'ประกาศหลังเปิดส่ง.pdf', '2026-12-19T00:00:00Z'));
+  before = sent.line.length;
+  ctx.syncNewsFolder();
+  let call = sent.line.slice(before);
+  ok(call.length === 1 && call[0].url.endsWith('/broadcast') && call[0].body.messages[0].altText.includes('ประกาศหลังเปิดส่ง'), 'push mode: new file broadcast, older file (FILE_B) not');
+  before = sent.line.length;
+  ctx.syncNewsFolder();
+  ok(sent.line.length === before, 'push mode: not sent twice');
+  sheets.Config._data.find(r => r[0] === 'NEWS_FOLDER_SYNC')[1] = 'ปิด';
+  newsFiles.push(mk('FILE_D', 'ปิดอยู่.pdf', '2026-12-19T01:00:00Z'));
+  ctx.syncNewsFolder();
+  ok(!ann._data.some(r => r[srcCol] === 'Drive:FILE_D'), 'NEWS_FOLDER_SYNC=ปิด → no sync');
+}
 console.log('PASS', n, 'checks');
