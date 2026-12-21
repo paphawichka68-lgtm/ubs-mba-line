@@ -19,6 +19,7 @@ const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_MAX_PER_DAY = 8;
+const OTP_MAX_PER_EMAIL_DAY = 6; // กันคนอื่นยิงรหัสใส่อีเมลเดียวซ้ำ ๆ จากหลายบัญชี LINE
 const PHOTO_MAX_BYTES = 3 * 1024 * 1024;
 const COLOR = { navy: '#0A1F5C', blue: '#1A3FA8', gold: '#D9A93C', goldLight: '#F3CF6E', gray: '#5B6B8C', green: '#1E8E3E', bg: '#F4F7FD' };
 
@@ -31,7 +32,7 @@ const TABLES = {
     ['line_user_id', 'LINE userId'], ['photo_file_id', 'photo_file_id'], ['note', 'หมายเหตุ']],
   FAQ: [['id', 'รหัส'], ['category', 'หมวด'], ['question', 'คำถาม'], ['answer', 'คำตอบ'], ['keywords', 'คำค้น (คั่นด้วย ,)'],
     ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
-  Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
+  Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Drive/Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
     ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
   Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
@@ -167,11 +168,15 @@ function apiRequestOtp_(user, b) {
   const dayKey = 'otpday:' + user.userId + ':' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
   const count = Number(cache.get(dayKey) || 0);
   if (count >= OTP_MAX_PER_DAY) throw new UserError('limit', 'ขอรหัสเกินจำนวนที่กำหนดในวันนี้ กรุณาลองใหม่พรุ่งนี้หรือติดต่อเจ้าหน้าที่');
+  const mailDayKey = 'otpmail:' + email + ':' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
+  const mailCount = Number(cache.get(mailDayKey) || 0);
+  if (mailCount >= OTP_MAX_PER_EMAIL_DAY) throw new UserError('limit', 'อีเมลนี้ขอรหัสเกินจำนวนที่กำหนดในวันนี้ กรุณาลองใหม่พรุ่งนี้หรือติดต่อเจ้าหน้าที่');
   if (MailApp.getRemainingDailyQuota() < 1) throw new UserError('mail_quota', 'ระบบส่งอีเมลครบโควตาวันนี้แล้ว กรุณาลองใหม่พรุ่งนี้');
 
   const code = otpCode_();
   cache.put(key, JSON.stringify({ email: email, hash: otpHash_(code, user.userId, email), exp: now + OTP_TTL_MS, attempts: 0, sentAt: now }), 20 * 60);
   cache.put(dayKey, String(count + 1), 24 * 60 * 60);
+  cache.put(mailDayKey, String(mailCount + 1), 24 * 60 * 60);
   sendOtpMail_(email, code, cfg);
   log_('otp_sent', user.userId, email);
   return { ok: true, email: email, expiresIn: OTP_TTL_MS / 1000, cooldown: OTP_COOLDOWN_MS / 1000 };
@@ -262,7 +267,7 @@ function normEmail_(v) { return String(v || '').trim().toLowerCase(); }
 function allowedDomains_(cfg) { return list_(cfg.ALLOWED_EMAIL_DOMAINS || 'ubu.ac.th').map(d => d.toLowerCase().replace(/^@/, '')); }
 
 function assertEmail_(email, cfg) {
-  const m = /^([a-z0-9._%+-]+)@([a-z0-9.-]+)$/.exec(email);
+  const m = email.length <= 100 ? /^([a-z0-9._%+-]+)@([a-z0-9.-]+)$/.exec(email) : null;
   const domains = allowedDomains_(cfg);
   if (!m || domains.indexOf(m[2]) < 0) {
     throw new UserError('email_domain', 'กรุณาใช้อีเมลของมหาวิทยาลัยที่ลงท้ายด้วย @' + domains.join(' หรือ @') + ' เท่านั้น');
@@ -334,10 +339,17 @@ function nextCardNo_() {
 }
 
 function savePhoto_(dataUrl, studentId, oldId) {
-  const m = /^data:(image\/(?:jpeg|png));base64,(.+)$/.exec(String(dataUrl));
+  const s = String(dataUrl);
+  if (s.length > PHOTO_MAX_BYTES * 4 / 3 + 64) throw new UserError('photo', 'รูปมีขนาดใหญ่เกิน 3 MB');
+  const m = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(s);
   if (!m) throw new UserError('photo', 'ไฟล์รูปไม่ถูกต้อง (รองรับ JPG/PNG)');
   const bytes = Utilities.base64Decode(m[2]);
   if (bytes.length > PHOTO_MAX_BYTES) throw new UserError('photo', 'รูปมีขนาดใหญ่เกิน 3 MB');
+  // ตรวจว่าเป็นไฟล์รูปจริง (JPEG ขึ้นต้น FF D8 FF, PNG ขึ้นต้น 89 50 4E 47) ไม่ใช่ไฟล์อื่นที่ตั้งชื่อเป็นรูป
+  const b = i => (bytes[i] + 256) % 256;
+  const isJpeg = b(0) === 0xFF && b(1) === 0xD8 && b(2) === 0xFF;
+  const isPng = b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4E && b(3) === 0x47;
+  if (m[1] === 'image/png' ? !isPng : !isJpeg) throw new UserError('photo', 'ไฟล์รูปไม่ถูกต้อง (รองรับ JPG/PNG)');
   const ext = m[1] === 'image/png' ? 'png' : 'jpg';
   const name = studentId + '_' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmmss') + '.' + ext;
   const file = DriveApp.getFolderById(prop_('PHOTO_FOLDER_ID')).createFile(Utilities.newBlob(bytes, m[1], name));
@@ -706,6 +718,12 @@ function fmtDate_(v, pattern) {
   return Utilities.formatDate(d, TZ, pattern || 'yyyy-MM-dd HH:mm:ss');
 }
 function dateNum_(v) { const d = v instanceof Date ? v : new Date(v); return isNaN(d.getTime()) ? 0 : d.getTime(); }
+// กันการฝังสูตร (formula injection): ข้อความจากผู้ใช้ที่ขึ้นต้นด้วย = + - @ จะถูกเก็บเป็นข้อความธรรมดา
+// (ใส่ ' นำหน้า ซึ่ง Google Sheets ไม่แสดง) ไม่ให้กลายเป็นสูตร เช่น =IMPORTXML(...) ที่ดึงข้อมูลนักศึกษาออกไปได้
+function safeCell_(v) {
+  if (typeof v !== 'string' || !/^[=+\-@\t\r\n]/.test(v) || /^\+?\d+$/.test(v)) return v;
+  return "'" + v;
+}
 function cacheJson_(cache, k) { const v = cache.get(k); if (!v) return null; try { return JSON.parse(v); } catch (err) { return null; } }
 
 function getConfig_() {
@@ -729,8 +747,11 @@ function sheetOf_(name) {
   return sh;
 }
 
+// หัวคอลัมน์ชื่อเดิมที่ยังอ่านได้ (ชีตที่สร้างก่อนเปลี่ยนชื่อหัวคอลัมน์)
+const LABEL_ALIASES = { Programs: { 'ลิงก์ตารางเรียน (Canva)': 'schedule_url', 'ลิงก์ตารางเรียน (Drive)': 'schedule_url' } };
+
 function labelMap_(name) {
-  const m = {};
+  const m = Object.assign({}, LABEL_ALIASES[name] || {});
   (TABLES[name] || []).forEach(p => { m[p[1]] = p[0]; m[p[0]] = p[0]; });
   return m;
 }
@@ -755,7 +776,7 @@ function writeRow_(name, obj, rowIndex) {
   const sh = sheetOf_(name);
   const keyOf = labelMap_(name);
   const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => keyOf[String(h).trim()] || String(h).trim());
-  const arr = head.map(k => (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) ? obj[k] : '');
+  const arr = head.map(k => (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) ? safeCell_(obj[k]) : '');
   if (rowIndex) sh.getRange(rowIndex, 1, 1, arr.length).setValues([arr]);
   else sh.appendRow(arr);
 }
@@ -763,7 +784,7 @@ function writeRow_(name, obj, rowIndex) {
 function log_(type, user, detail) {
   try {
     const sh = sheetOf_('Log');
-    sh.appendRow([nowStr_(), type, user || '', String(detail || '').slice(0, 2000)]);
+    sh.appendRow([nowStr_(), type, safeCell_(String(user || '')), safeCell_(String(detail || '').slice(0, 2000))]);
     if (sh.getLastRow() > 5000) sh.deleteRows(2, 1000);
   } catch (err) { console.error(type, user, detail, err); }
 }
@@ -871,6 +892,20 @@ function checkSetup() {
   const progs = programs_(cfg);
   progs.forEach(p => ok(isUrl_(p.scheduleUrl) || isUrl_(cfg.SCHEDULE_URL), 'ตารางเรียน: ' + p.name));
   ok(isUrl_(cfg.DOCUMENTS_URL), 'Config: DOCUMENTS_URL (Google Drive เอกสาร)');
+  // ข้อมูลส่วนบุคคล: ชีตและโฟลเดอร์รูปต้องไม่เปิดให้ "ทุกคนที่มีลิงก์"
+  [['ชีตฐานข้อมูล (มีข้อมูลนักศึกษา)', prop_('SHEET_ID'), 'file'], ['โฟลเดอร์รูปถ่ายนักศึกษา', prop_('PHOTO_FOLDER_ID'), 'folder']].forEach(x => {
+    if (!x[1]) return;
+    try {
+      const it = x[2] === 'file' ? DriveApp.getFileById(x[1]) : DriveApp.getFolderById(x[1]);
+      const a = String(it.getSharingAccess());
+      ok(!/ANYONE/.test(a), x[0] + ': ' + (/ANYONE/.test(a) ? 'เปิดให้ทุกคนที่มีลิงก์ — ต้องปิด! (แชร์ → การเข้าถึงทั่วไป → จำกัด)' : /DOMAIN/.test(a) ? 'ทุกคนในมหาวิทยาลัยที่มีลิงก์เปิดได้ (แนะนำ: จำกัด)' : 'จำกัดเฉพาะคนที่แชร์'));
+    } catch (err) { ok(false, x[0] + ': ตรวจสิทธิ์ไม่ได้ (' + String(err.message || err).slice(0, 80) + ')'); }
+  });
+  try {
+    const handlers = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
+    lines.push((handlers.indexOf('syncNewsFolder') >= 0 ? '✅' : 'ℹ️') + ' ดึงประกาศจาก Drive ทุก 15 นาที: ' + (handlers.indexOf('syncNewsFolder') >= 0 ? 'เปิดอยู่' : 'ยังไม่เปิด (เมนู 🔄)'));
+    lines.push((handlers.indexOf('onAnnouncementEdit') >= 0 ? '✅' : 'ℹ️') + ' ติ๊ก "แสดง" แล้วส่งเข้า LINE: ' + (handlers.indexOf('onAnnouncementEdit') >= 0 ? 'เปิดอยู่ (ส่งถึง ' + (autoTarget_(cfg) === 'students' ? 'นักศึกษาที่ยืนยันแล้ว' : autoTarget_(cfg) ? 'เพื่อนทุกคน' : 'ปิดใน Config') + ')' : 'ยังไม่เปิด (เมนู 🔔)'));
+  } catch (err) { /* ไม่มีสิทธิ์ดูทริกเกอร์ */ }
   lines.push('อีเมลส่งได้อีกวันนี้: ' + MailApp.getRemainingDailyQuota() + ' ฉบับ');
   lines.push('Webhook URL (ใส่ใน LINE Developers): ' + webhookUrl_());
   const msg = lines.join('\n');

@@ -68,8 +68,10 @@
     document.querySelectorAll('.dom').forEach(el => { el.textContent = '@' + domains.join(' / @'); });
     $('email').placeholder = 'name@' + domains[0];
     const sel = $('program');
-    sel.innerHTML = '<option value="">— เลือกหลักสูตร —</option>' +
-      (status.programs || []).map(p => '<option>' + p.replace(/</g, '&lt;') + '</option>').join('');
+    sel.textContent = '';
+    [''].concat(status.programs || []).forEach(p => {
+      const o = document.createElement('option'); o.value = p; o.textContent = p || '— เลือกหลักสูตร —'; sel.appendChild(o);
+    });
     if ((status.programs || []).length === 1) sel.value = status.programs[0];
     $('consentText').textContent = status.consent || 'ยินยอมให้เก็บและใช้ข้อมูลเพื่อยืนยันตัวตน';
     $('btnCancelEdit').classList.toggle('hide', !card);
@@ -80,7 +82,11 @@
     }
   }
 
-  function setPreview(src) { $('phPreview').innerHTML = '<img alt="" src="' + src + '">'; }
+  function setPreview(src) {
+    if (!/^data:image\/(jpeg|png);base64,/.test(String(src))) return;
+    const img = document.createElement('img'); img.alt = ''; img.src = src;
+    $('phPreview').replaceChildren(img);
+  }
 
   $('photo').addEventListener('change', async e => {
     const f = e.target.files && e.target.files[0];
@@ -186,7 +192,7 @@
   /* ---------------- card ---------------- */
   function showCard(c, fresh) {
     $('okBanner').classList.toggle('hide', !fresh);
-    $('cPhoto').src = c.photo || 'assets/ubs-logo.png';
+    $('cPhoto').src = /^data:image\/(jpeg|png);base64,/.test(c.photo || '') ? c.photo : 'assets/ubs-logo.png';
     $('cName').textContent = c.nameTh;
     $('cNameEn').textContent = c.nameEn || '';
     $('cSid').textContent = c.studentId;
