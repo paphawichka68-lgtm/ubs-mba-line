@@ -87,6 +87,11 @@ function doGet() {
 }
 
 function doPost(e) {
+  MEMO_ = { live: true }; // อ่านจากแคชได้เฉพาะคำขอจาก LINE/LIFF (เมนูชีตและทริกเกอร์อ่านชีตสดเสมอ)
+  try { return doPost__(e); } finally { MEMO_ = {}; }
+}
+
+function doPost__(e) {
   let body;
   try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); }
   catch (err) { return json_({ ok: false, error: 'bad_json' }); }
@@ -116,16 +121,23 @@ function json_(o) {
 function handleApi_(b) {
   const user = verifyIdToken_(b.idToken);
   switch (b.action) {
-    case 'status': return apiStatus_(user);
+    case 'status': return apiStatus_(user, !b.lite);
     case 'requestOtp': return apiRequestOtp_(user, b);
     case 'verifyOtp': return apiVerifyOtp_(user, b);
     case 'sendCard': return apiSendCard_(user);
+    case 'photo': return apiPhoto_(user);
     default: throw new UserError('bad_action', 'คำสั่งไม่ถูกต้อง');
   }
 }
 
 function verifyIdToken_(idToken) {
   if (!idToken) throw new UserError('auth', 'กรุณาเปิดหน้านี้ผ่านแอป LINE');
+  if (String(idToken).length > 4096) throw new UserError('auth', 'เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่จากเมนู');
+  // จำผลตรวจไว้สั้น ๆ (ไม่เกิน 5 นาที และไม่เกินอายุโทเคน) → คำขอถัดไปไม่ต้องถาม LINE ซ้ำ
+  const cache = CacheService.getScriptCache();
+  const ck = 'idt:' + hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(idToken), Utilities.Charset.UTF_8)).slice(0, 40);
+  const hit = cacheJson_(cache, ck);
+  if (hit && hit.userId) return hit;
   const res = UrlFetchApp.fetch('https://api.line.me/oauth2/v2.1/verify', {
     method: 'post', muteHttpExceptions: true,
     payload: { id_token: idToken, client_id: prop_('LOGIN_CHANNEL_ID') },
@@ -133,19 +145,29 @@ function verifyIdToken_(idToken) {
   let data = {};
   try { data = JSON.parse(res.getContentText()); } catch (err) { /* ignore */ }
   if (res.getResponseCode() !== 200 || !data.sub) throw new UserError('auth', 'เซสชันหมดอายุ กรุณาปิดหน้านี้แล้วเปิดใหม่จากเมนู');
-  return { userId: data.sub, name: data.name || '' };
+  const user = { userId: data.sub, name: data.name || '' };
+  const ttl = Math.min(300, Math.floor(Number(data.exp) - Date.now() / 1000) - 10);
+  if (ttl > 0) cache.put(ck, JSON.stringify(user), ttl);
+  return user;
 }
 
-function apiStatus_(user) {
+function apiStatus_(user, withPhoto) {
   const cfg = getConfig_();
   const base = {
     ok: true, lineName: user.name,
     domains: allowedDomains_(cfg), programs: programs_(cfg).map(p => p.name), consent: str_(cfg.CONSENT_TEXT),
   };
-  const st = studentByLine_(readRows_('Students'), user.userId);
+  const st = studentOf_(user.userId);
   if (!st) return Object.assign(base, { state: 'new' });
   if (str_(st.status) === STATUS_REVOKED) return Object.assign(base, { state: 'revoked' });
-  return Object.assign(base, { state: 'verified', card: cardPayload_(st, true, cfg) });
+  return Object.assign(base, { state: 'verified', card: cardPayload_(st, withPhoto, cfg) });
+}
+
+// รูปถ่ายแยกเป็นอีกคำขอ (หน้าเว็บโชว์บัตรก่อน แล้วรูปตามมา / ใช้รูปที่เครื่องจำไว้)
+function apiPhoto_(user) {
+  const st = studentOf_(user.userId);
+  if (!st || str_(st.status) !== STATUS_OK) throw new UserError('not_verified', 'ยังไม่ได้ยืนยันตัวตน');
+  return { ok: true, photoId: str_(st.photo_file_id), photo: cardPayload_(st, true).photo };
 }
 
 function apiRequestOtp_(user, b) {
@@ -232,14 +254,14 @@ function apiVerifyOtp_(user, b) {
 
   log_('verified', user.userId, row.student_id + ' ' + row.email);
   try { push_(user.userId, [cardFlex_(row, cfg)]); } catch (err) { log_('push_error', user.userId, String(err)); }
-  return { ok: true, state: 'verified', card: cardPayload_(row, true, cfg) };
+  return { ok: true, state: 'verified', card: cardPayload_(row, !b.lite, cfg) };
 }
 
 function apiSendCard_(user) {
   const cache = CacheService.getScriptCache();
   const k = 'sendcard:' + user.userId;
   if (cache.get(k)) throw new UserError('cooldown', 'ส่งบัตรเข้าแชทแล้ว กรุณารอสักครู่');
-  const st = studentByLine_(readRows_('Students'), user.userId);
+  const st = studentOf_(user.userId);
   if (!st || str_(st.status) !== STATUS_OK) throw new UserError('not_verified', 'ยังไม่ได้ยืนยันตัวตน');
   push_(user.userId, [cardFlex_(st, getConfig_())]);
   cache.put(k, '1', 30);
@@ -249,10 +271,11 @@ function apiSendCard_(user) {
 /* ============================== programs ============================== */
 
 function programs_(cfg) {
-  const rows = readRows_('Programs').filter(r => truthy_(r.show) && str_(r.name)).map(r => ({
+  if (MEMO_.programs) return MEMO_.programs;
+  const rows = readCached_('Programs').filter(r => truthy_(r.show) && str_(r.name)).map(r => ({
     name: str_(r.name), code: str_(r.code) || 'MBA', scheduleUrl: str_(r.schedule_url), scheduleImage: str_(r.schedule_image), documentsUrl: str_(r.documents_url),
   }));
-  if (rows.length) return rows;
+  if (rows.length) return (MEMO_.programs = rows);
   return list_(cfg.PROGRAMS).map(n => ({ name: n, code: 'MBA', scheduleUrl: '', scheduleImage: '', documentsUrl: '' }));
 }
 
@@ -368,7 +391,7 @@ function cardPayload_(st, withPhoto, cfg) {
   return {
     cardNo: str_(st.card_no), nameTh: str_(st.name_th), nameEn: str_(st.name_en), studentId: str_(st.student_id),
     program: str_(st.program), programCode: cfg ? programOf_(cfg, st.program).code : 'MBA', cohort: str_(st.cohort), email: str_(st.email), phone: str_(st.phone),
-    verifiedAt: str_(st.verified_at), updatedAt: str_(st.updated_at), photo: photo,
+    verifiedAt: str_(st.verified_at), updatedAt: str_(st.updated_at), photo: photo, photoId: str_(st.photo_file_id),
   };
 }
 
@@ -431,7 +454,7 @@ function userOf_(ev) { return ev && ev.source && ev.source.userId || ''; }
 /* ---------------------------- FAQ ---------------------------- */
 
 function faqRows_() {
-  return readRows_('FAQ')
+  return readCached_('FAQ')
     .filter(r => truthy_(r.show) && str_(r.question) && str_(r.answer))
     .map(r => Object.assign(r, { id: str_(r.id) || 'r' + r._row }))
     .sort((a, b) => (Number(a.order) || 999) - (Number(b.order) || 999));
@@ -492,14 +515,14 @@ function faqAnswerMsg_(r) {
 /* ------------------------- other replies ------------------------- */
 
 function verifyOrCardMsg_(ev, cfg) {
-  const st = studentByLine_(readRows_('Students'), userOf_(ev));
+  const st = studentOf_(userOf_(ev));
   if (st && str_(st.status) === STATUS_OK) return [cardFlex_(st, cfg)];
   if (st && str_(st.status) === STATUS_REVOKED) return [textMsg_('บัตรของคุณถูกระงับ กรุณาติดต่อเจ้าหน้าที่ MBA')];
   return [linkMsg_('ยืนยันตัวตนนักศึกษา', 'ยืนยันด้วยอีเมล @ubu.ac.th และแนบรูปถ่าย เพื่อรับบัตรประจำตัวนักศึกษา MBA ใน LINE', cfg.LIFF_URL, 'เริ่มยืนยันตัวตน')];
 }
 
 function myStudent_(ev) {
-  const st = studentByLine_(readRows_('Students'), userOf_(ev));
+  const st = studentOf_(userOf_(ev));
   return st && str_(st.status) === STATUS_OK ? st : null;
 }
 
@@ -546,7 +569,7 @@ function newsBubble_(r, full) {
 
 function newsMsg_(cfg) {
   maybeSyncNews_(cfg);
-  const rows = readRows_('Announcements').filter(r => truthy_(r.show) && str_(r.title))
+  const rows = readCached_('Announcements').filter(r => truthy_(r.show) && str_(r.title))
     .sort((a, b) => dateNum_(b.date) - dateNum_(a.date)).slice(0, 10);
   if (!rows.length) {
     return [isUrl_(cfg.NEWS_URL) ? linkMsg_('ประกาศคณะฯ', 'ติดตามประกาศล่าสุดของคณะได้ที่ลิงก์ด้านล่าง', cfg.NEWS_URL, 'ดูประกาศทั้งหมด') : textMsg_('ยังไม่มีประกาศใหม่ในขณะนี้')];
@@ -573,7 +596,7 @@ function contactMsg_(cfg) {
     if (btns.length) b.footer = box_('vertical', btns, { spacing: 'sm', paddingAll: '12px' });
     bubbles.push(b);
   }
-  readRows_('Contacts').filter(r => truthy_(r.show) && str_(r.name)).forEach(r => {
+  readCached_('Contacts').filter(r => truthy_(r.show) && str_(r.name)).forEach(r => {
     const btns = [];
     if (str_(r.phone)) btns.push(btn_('โทร ' + str_(r.phone), 'tel:' + telOf_(r.phone)));
     if (str_(r.line_id)) btns.push(btn_('แชท LINE ผู้ดูแล', 'https://line.me/ti/p/~' + encodeURIComponent(str_(r.line_id).replace(/^@?/, '')), { color: '#06C755' }));
@@ -726,19 +749,84 @@ function safeCell_(v) {
 }
 function cacheJson_(cache, k) { const v = cache.get(k); if (!v) return null; try { return JSON.parse(v); } catch (err) { return null; } }
 
+/* ------------------------- ความเร็ว: แคชข้อมูลชีต ------------------------- */
+// เปิดชีตแต่ละครั้งใช้เวลา ~0.3–1 วินาที → คำขอจาก LINE/LIFF อ่านสำเนาใน CacheService แทน
+// ทุกครั้งที่ชีตเปลี่ยน (เจ้าหน้าที่แก้ = onEdit, ระบบเขียนเอง = bumpData_) เลขเวอร์ชันเปลี่ยน → สำเนาเก่าเลิกใช้ทันที
+// ข้อมูลที่ต้องถูกต้องเป๊ะ (ขอ OTP / ยืนยันตัวตน / เมนูชีต / ทริกเกอร์) อ่านจากชีตสดเสมอ
+var MEMO_ = {};
+const DATA_TTL = 600;
+
+function dataVer_() {
+  if (MEMO_.ver) return MEMO_.ver;
+  const c = CacheService.getScriptCache();
+  let v = c.get('dataver');
+  if (!v) { v = String(Date.now()); c.put('dataver', v, 21600); }
+  return (MEMO_.ver = v);
+}
+
+function bumpData_() {
+  const live = MEMO_.live;
+  MEMO_ = live ? { live: true } : {};
+  try { CacheService.getScriptCache().put('dataver', Date.now() + '-' + Math.random().toString(36).slice(2, 8), 21600); } catch (err) { /* ignore */ }
+}
+
+// simple trigger: เจ้าหน้าที่แก้อะไรในชีต → ข้อมูลใหม่ขึ้นใน LINE ทันที
+function onEdit() { bumpData_(); }
+
+function packRows_(rows) {
+  return JSON.stringify(rows.map(r => { const o = {}; Object.keys(r).forEach(k => { o[k] = r[k] instanceof Date ? { $d: r[k].getTime() } : r[k]; }); return o; }));
+}
+function unpackRows_(s) {
+  return JSON.parse(s, (k, v) => (v && typeof v === 'object' && typeof v.$d === 'number' && Object.keys(v).length === 1) ? new Date(v.$d) : v);
+}
+
+function readCached_(name) {
+  if (!MEMO_.live) return readRows_(name);
+  MEMO_.rows = MEMO_.rows || {};
+  if (MEMO_.rows[name]) return MEMO_.rows[name];
+  const c = CacheService.getScriptCache();
+  const key = 'rows:' + dataVer_() + ':' + name;
+  let rows = null;
+  const hit = c.get(key);
+  if (hit) { try { rows = unpackRows_(hit); } catch (err) { rows = null; } }
+  if (!rows) {
+    rows = readRows_(name);
+    try { const packed = packRows_(rows); if (packed.length < 95000) c.put(key, packed, DATA_TTL); } catch (err) { /* ใหญ่เกินแคช */ }
+  }
+  return (MEMO_.rows[name] = rows);
+}
+
+// นักศึกษาของบัญชี LINE นี้ (แคชทีละคน ไม่แคชทั้งแท็บ)
+function studentOf_(userId) {
+  if (!userId) return null;
+  if (!MEMO_.live) return studentByLine_(readRows_('Students'), userId);
+  const c = CacheService.getScriptCache();
+  const key = 'st:' + dataVer_() + ':' + userId;
+  const hit = c.get(key);
+  if (hit) { try { return hit === '-' ? null : unpackRows_(hit)[0]; } catch (err) { /* อ่านใหม่ */ } }
+  const st = studentByLine_(readRows_('Students'), userId);
+  try { c.put(key, st ? packRows_([st]) : '-', DATA_TTL); } catch (err) { /* ignore */ }
+  return st;
+}
+
 function getConfig_() {
+  if (MEMO_.cfg) return MEMO_.cfg;
   const cfg = {};
   CONFIG_DEFAULTS.forEach(r => { cfg[r[0]] = r[1]; });
-  readRows_('Config').forEach(r => { const k = str_(r.key); if (k) cfg[k] = r.value; });
+  if (MEMO_.live) MEMO_.cfg = cfg;
+  readCached_('Config').forEach(r => { const k = str_(r.key); if (k) cfg[k] = r.value; });
   return cfg;
 }
 
 /* ------------------------------ sheets ------------------------------ */
 
 function db_() {
+  if (MEMO_.ss) return MEMO_.ss;
   const id = prop_('SHEET_ID');
   if (!id) throw new Error('ยังไม่ได้รัน setup()');
-  return SpreadsheetApp.openById(id);
+  const ss = SpreadsheetApp.openById(id);
+  if (MEMO_.live) MEMO_.ss = ss;
+  return ss;
 }
 
 function sheetOf_(name) {
@@ -779,6 +867,7 @@ function writeRow_(name, obj, rowIndex) {
   const arr = head.map(k => (Object.prototype.hasOwnProperty.call(obj, k) && obj[k] != null) ? safeCell_(obj[k]) : '');
   if (rowIndex) sh.getRange(rowIndex, 1, 1, arr.length).setValues([arr]);
   else sh.appendRow(arr);
+  bumpData_();
 }
 
 function log_(type, user, detail) {
@@ -994,6 +1083,7 @@ function deliverAnnouncement_(sh, row, sentCol, target) {
     who = 'นักศึกษาที่ยืนยันแล้ว ' + ids.length + ' คน';
   }
   sh.getRange(row._row, sentCol).setValue(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') + ' (' + who + ')');
+  bumpData_();
   log_('announce', '', str_(row.title) + ' → ' + who);
   return who;
 }
@@ -1126,7 +1216,7 @@ function syncNewsFolder_(cfg, allowPush) {
         try { if (deliverAnnouncement_(sh, r, sentCol, target)) res.sent++; } catch (err) { log_('announce_error', '', String(err).slice(0, 300)); }
       });
     }
-    if (res.added || res.hidden || res.sent) log_('news_sync', '', JSON.stringify(res));
+    if (res.added || res.hidden || res.sent) { bumpData_(); log_('news_sync', '', JSON.stringify(res)); }
     return res;
   } finally { lock.releaseLock(); }
 }

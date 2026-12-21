@@ -47,7 +47,7 @@
         if (!liff.isLoggedIn()) { liff.login({ redirectUri: location.href }); return; }
         idToken = liff.getIDToken();
       }
-      status = await api('status');
+      status = await api('status', { lite: true }); // ไม่รวมรูป → เร็วขึ้น รูปโหลดตามมาทีหลัง
       render();
     } catch (e) {
       if (e.code === 'auth' && !MOCK && window.liff) { try { liff.logout(); } catch (x) { /* ignore */ } }
@@ -56,10 +56,32 @@
   }
 
   function render() {
-    if (status.state === 'verified') return showCard(status.card, false);
+    if (status.state === 'verified') { showCard(status.card, false); loadPhoto(status.card); return; }
     if (status.state === 'revoked') return fail('บัตรถูกระงับ', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อเจ้าหน้าที่หลักสูตร MBA');
     fillForm(null);
     show('form');
+  }
+
+  /* ---------------- photo (โหลดแยก + จำไว้ในเครื่อง) ---------------- */
+  const PHOTO_KEY = 'ubsphoto:';
+  const isPhoto = v => /^data:image\/(jpeg|png);base64,/.test(String(v || ''));
+  function rememberPhoto(id, src) {
+    try {
+      Object.keys(localStorage).filter(k => k.indexOf(PHOTO_KEY) === 0 && k !== PHOTO_KEY + id).forEach(k => localStorage.removeItem(k));
+      if (id && isPhoto(src)) localStorage.setItem(PHOTO_KEY + id, src);
+    } catch (e) { /* เครื่องไม่ให้เก็บ */ }
+  }
+  function setPhoto(src) {
+    if (!isPhoto(src)) return;
+    if (status && status.card) status.card.photo = src;
+    $('cPhoto').src = src;
+  }
+  async function loadPhoto(card) {
+    if (!card || !card.photoId || isPhoto(card.photo)) return;
+    let src = '';
+    try { src = localStorage.getItem(PHOTO_KEY + card.photoId) || ''; } catch (e) { /* ignore */ }
+    if (isPhoto(src)) return setPhoto(src);
+    try { const r = await api('photo'); setPhoto(r.photo); rememberPhoto(r.photoId, r.photo); } catch (e) { /* ใช้โลโก้แทน */ }
   }
 
   /* ---------------- form ---------------- */
@@ -123,7 +145,7 @@
     const email = $('email').value.trim().toLowerCase();
     const domains = status.domains || ['ubu.ac.th'];
     const dom = email.split('@')[1] || '';
-    const hasPhoto = !!photoData || (status.card && status.card.photo);
+    const hasPhoto = !!photoData || (status.card && (status.card.photo || status.card.photoId));
     let err = '';
     if (!hasPhoto) err = 'กรุณาแนบรูปถ่าย';
     else if (p.nameTh.length < 3) err = 'กรุณากรอกชื่อ-นามสกุล';
@@ -173,9 +195,13 @@
     if (code.length !== 6) { $('otpErr').textContent = 'กรุณากรอกรหัส 6 หลัก'; return; }
     const btn = $('btnVerify'); busy(btn, true); $('otpErr').textContent = '';
     try {
-      const out = await api('verifyOtp', { email: pending.email, code: code, profile: pending.profile, photo: pending.photo || '' });
+      const out = await api('verifyOtp', { email: pending.email, code: code, profile: pending.profile, photo: pending.photo || '', lite: true });
+      const prevPhoto = status.card && status.card.photo;
+      out.card.photo = pending.photo || prevPhoto || '';
+      if (pending.photo) rememberPhoto(out.card.photoId, pending.photo);
       status.state = 'verified'; status.card = out.card; photoData = '';
       showCard(out.card, true);
+      loadPhoto(out.card);
     } catch (err) {
       $('otpErr').textContent = err.message;
       if (/expired|locked|email/.test(err.code || '')) $('btnResend').disabled = false;
@@ -225,6 +251,7 @@
         if (d.code !== '123456') { const e = new Error('รหัสไม่ถูกต้อง (กรอกได้อีก 4 ครั้ง)'); e.code = 'otp_wrong'; throw e; }
         return { ok: true, state: 'verified', card: Object.assign({}, sample, d.profile, { email: d.email, photo: d.photo, programCode: /โลจิส/.test(d.profile.program) ? 'MBA LOGISTICS' : 'MBA' }) };
       }
+      if (action === 'photo') return { ok: true, photoId: 'mockphoto', photo: '' };
       return { ok: true };
     });
   }

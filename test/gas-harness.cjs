@@ -10,6 +10,7 @@ const props = {};
 const cache = {};
 const sent = { mails: [], line: [] };
 const files = {};
+const reads = { n: 0, verify: 0 };
 const quoted = []; // values written with a leading ' (stored as plain text, like Google Sheets)
 const cell = c => (typeof c === 'string' && c[0] === "'") ? (quoted.push(c), c.slice(1)) : c;
 let fileSeq = 0;
@@ -27,7 +28,7 @@ function makeSheet(name) {
   });
   return {
     _data: data, getName: () => name,
-    getDataRange: () => ({ getValues: () => pad().map(r => r.slice()) }),
+    getDataRange: () => { reads.n++; return { getValues: () => pad().map(r => r.slice()) }; },
     getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
     appendRow(r) { data.push(r.map(cell)); },
     getLastRow: () => data.length, getLastColumn: () => width(),
@@ -63,6 +64,8 @@ const ctx = {
   UrlFetchApp: {
     fetch(url, opts) {
       if (url.includes('oauth2/v2.1/verify')) {
+        reads.verify++;
+        if (opts.payload.id_token === 'jwt-exp') return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ ...verifyAs, exp: Math.floor(Date.now() / 1000) + 3600 }) };
         const ok = opts.payload.id_token === 'good';
         return { getResponseCode: () => ok ? 200 : 400, getContentText: () => JSON.stringify(ok ? verifyAs : { error: 'invalid' }) };
       }
@@ -99,8 +102,9 @@ vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../gas/Code.gs'), 'utf8') + '\n;this.__x={setup,doPost,doGet,getConfig_,readRows_};', ctx);
 const G = ctx.__x;
 
-const api = (action, data = {}, token = 'good') => G.doPost({ postData: { contents: JSON.stringify({ action, idToken: token, ...data }) }, parameter: {} }).body;
-const hook = (events, key) => G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events }) }, parameter: { key } }).body;
+// tests edit sheet data directly, like staff do in the UI → fire onEdit first (as Sheets would)
+const api = (action, data = {}, token = 'good') => { ctx.onEdit(); return G.doPost({ postData: { contents: JSON.stringify({ action, idToken: token, ...data }) }, parameter: {} }).body; };
+const hook = (events, key) => { ctx.onEdit(); return G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events }) }, parameter: { key } }).body; };
 const textEv = (text, user = 'U_alice') => ({ type: 'message', replyToken: 'rt', source: { type: 'user', userId: user }, message: { type: 'text', text } });
 const lastReply = () => sent.line[sent.line.length - 1].body;
 const photo = 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]), Buffer.from('fakejpeg')]).toString('base64');
@@ -420,5 +424,61 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   const cs = ctx.checkSetup();
   ok(/❌ ชีตฐานข้อมูล.*ต้องปิด/.test(cs) && /✅ โฟลเดอร์รูปถ่ายนักศึกษา: จำกัด/.test(cs), 'checkSetup flags public sheet, private folder ok');
   ok(/ดึงประกาศจาก Drive ทุก 15 นาที: เปิดอยู่/.test(cs), 'checkSetup shows news-sync trigger');
+  ctx.DriveApp.getFileById = origFile; ctx.DriveApp.getFolderById = origFolder;
+}
+// --- speed: cached sheet reads, token cache, lazy photo ---
+{
+  const raw = (events) => G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events }) }, parameter: { key: props.WEBHOOK_KEY } }).body;
+  const rawApi = (action, data = {}, token = 'good') => G.doPost({ postData: { contents: JSON.stringify({ action, idToken: token, ...data }) }, parameter: {} }).body;
+  verifyAs = { sub: 'U_alice', name: 'Alice' };
+  for (const k in cache) delete cache[k];
+  raw([textEv('ไม่ได้รับรหัสเลยค่ะ')]); raw([textEv('ตารางเรียน')]); raw([textEv('ติดต่อเรา')]); // first time: read + store
+  reads.n = 0;
+  raw([textEv('ไม่ได้รับรหัสเลยค่ะ')]); raw([textEv('ตารางเรียน')]); raw([textEv('ติดต่อเรา')]);
+  ok(reads.n === 0, 'repeat chat replies read no sheet (cache hit)');
+  ok(lastReply().messages[0].contents.type === 'carousel', 'cached contacts still render');
+  // staff edits a FAQ answer → onEdit → next reply shows the new answer
+  const q2 = sheets.FAQ._data.findIndex(r => r[0] === 'q2');
+  sheets.FAQ._data[q2][3] = 'คำตอบใหม่จากเจ้าหน้าที่';
+  ctx.onEdit();
+  raw([textEv('ไม่ได้รับรหัสเลยค่ะ')]);
+  ok(lastReply().messages[0].contents.body.contents[2].text === 'คำตอบใหม่จากเจ้าหน้าที่', 'staff edit shows immediately after onEdit');
+  // dates survive the cache (announcement date formatting unchanged)
+  sheets.Announcements._data.push([new Date('2026-12-20T03:00:00Z'), 'ทดสอบวันที่', '', '', '', true]);
+  ctx.onEdit();
+  raw([textEv('ประกาศคณะฯ')]); const fresh = JSON.stringify(lastReply());
+  raw([textEv('ประกาศคณะฯ')]); const cached = JSON.stringify(lastReply());
+  ok(fresh === cached && fresh.includes('ทดสอบวันที่') && /"text":"[^"]*2026"/.test(fresh), 'cached announcements identical (dates kept)');
+  // revoke via sheet edit takes effect at once
+  const ai = sheets.Students._data.findIndex(r => r[13] === 'U_alice');
+  rawApi('status');
+  sheets.Students._data[ai][1] = 'ระงับ'; ctx.onEdit();
+  ok(rawApi('status').state === 'revoked', 'revoke visible immediately');
+  sheets.Students._data[ai][1] = 'ยืนยันแล้ว'; ctx.onEdit();
+  // status: 1 Students read, then cached
+  rawApi('status'); reads.n = 0; rawApi('status');
+  ok(reads.n === 0, 'second status call reads no sheet');
+  // lite status: no photo in payload, photo fetched separately
+  const lite = rawApi('status', { lite: true });
+  ok(lite.state === 'verified' && lite.card.photo === '' && lite.card.photoId, 'lite status has photoId, no photo bytes');
+  const ph = rawApi('photo');
+  ok(ph.ok && ph.photo.startsWith('data:image/') && ph.photoId === lite.card.photoId, 'photo action returns own photo');
+  verifyAs = { sub: 'U_new', name: 'N' };
+  ok(rawApi('photo').error === 'not_verified', 'photo needs verified account');
+  // token verification cached only when LINE gives exp
+  verifyAs = { sub: 'U_alice', name: 'Alice' };
+  reads.verify = 0; rawApi('status', {}, 'jwt-exp'); rawApi('status', {}, 'jwt-exp');
+  ok(reads.verify === 1, 'id token verified with LINE once, then cached');
+  reads.verify = 0; rawApi('status', {}, 'bad'); rawApi('status', {}, 'bad');
+  ok(reads.verify === 2, 'bad tokens never cached');
+  ok(rawApi('status', {}, 'x'.repeat(5000)).error === 'auth', 'over-long token rejected');
+  // writes by the bot itself invalidate the cache (no onEdit for script writes)
+  for (const k in cache) if (k.startsWith('otp')) delete cache[k];
+  rawApi('requestOtp', { email: 'somying.j@ubu.ac.th' });
+  rawApi('verifyOtp', { email: 'somying.j@ubu.ac.th', code: codeFromMail(), profile: { ...profile, cohort: '27' }, photo, lite: true });
+  ok(rawApi('status', { lite: true }).card.cohort === '27', 'own write visible next request');
+  // menu / triggers always read the live sheet
+  reads.n = 0; ctx.getConfig_(); ctx.getConfig_();
+  ok(reads.n === 2, 'outside web requests: no cache');
 }
 console.log('PASS', n, 'checks');
