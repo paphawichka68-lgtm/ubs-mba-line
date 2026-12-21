@@ -8,7 +8,9 @@
  * 2) Webhook ของ LINE (แชทบอท):
  *      บัตรนักศึกษา / ตารางเรียน / ประกาศคณะฯ / เอกสาร / คำถามที่พบบ่อย / ติดต่อเรา + ตอบ FAQ ตามคำค้น
  *
- * ข้อมูลอยู่ในชีตนี้ (Students, FAQ, Announcements, Contacts, Config, Log) รูปถ่ายอยู่ในโฟลเดอร์ Drive ที่ไม่แชร์สาธารณะ
+ * ข้อมูลอยู่ในชีตนี้ (Students, Config, Log + เนื้อหา FAQ, Announcements, Contacts, Programs) รูปถ่ายอยู่ในโฟลเดอร์ Drive ที่ไม่แชร์สาธารณะ
+ * PDPA: เมนู "แยกไฟล์เนื้อหา" ย้ายเนื้อหาไปอีกไฟล์ (Script property CONTENT_SHEET_ID) ที่แชร์ให้เจ้าหน้าที่ได้
+ *       ไฟล์นี้ (ข้อมูลนักศึกษา + โค้ด + ค่าลับ) เหลือเฉพาะผู้ดูแล
  * ค่าลับเก็บใน Project Settings → Script properties: CHANNEL_SECRET + MESSAGING_CHANNEL_ID (หรือ CHANNEL_ACCESS_TOKEN), LOGIN_CHANNEL_ID
  */
 
@@ -37,6 +39,7 @@ const TABLES = {
   Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
+  Settings: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
   Log: [['time', 'เวลา'], ['type', 'ประเภท'], ['user', 'LINE userId'], ['detail', 'รายละเอียด']],
 };
 
@@ -62,6 +65,12 @@ const CONFIG_DEFAULTS = [
   ['FALLBACK_REPLY', 'TRUE', 'TRUE = ตอบอัตโนมัติเมื่อไม่พบคำตอบ (ไม่เกิน 1 ครั้ง/6 ชม./คน)'],
   ['CONSENT_TEXT', 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น', 'ข้อความขอความยินยอม (PDPA) บนหน้ายืนยันตัวตน'],
 ];
+
+// ไฟล์เนื้อหา (แชร์ให้เจ้าหน้าที่): แท็บเหล่านี้ + ค่าในแท็บ Settings ที่อยู่ใน CONTENT_KEYS เท่านั้น
+// ค่าที่กระทบความปลอดภัย (โดเมนอีเมล, รูปแบบรหัส, ข้อความยินยอม, ผู้รับประกาศ ฯลฯ) อ่านจาก Config ของไฟล์หลักเสมอ
+const CONTENT_TABLES = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'];
+const CONTENT_KEYS = ['OFFICE_NAME', 'OFFICE_PLACE', 'OFFICE_HOURS', 'OFFICE_PHONE', 'OFFICE_EMAIL', 'OFFICE_MAP_URL',
+  'SCHEDULE_URL', 'SCHEDULE_IMAGE_URL', 'DOCUMENTS_URL', 'NEWS_URL'];
 
 const FAQ_SEED = [
   ['การใช้งาน LINE', 'ยืนยันตัวตนนักศึกษาทำอย่างไร', 'กดเมนู "บัตรประจำตัวนักศึกษา" → กรอกชื่อ รหัสนักศึกษา และอีเมล @ubu.ac.th → แนบรูปถ่าย → กรอกรหัส 6 หลักที่ส่งไปทางอีเมล เมื่อสำเร็จระบบจะส่งบัตรนักศึกษาเข้าแชทนี้ทันที', 'ยืนยันตัวตน,วิธียืนยัน,ทำบัตร,บัตรนักศึกษาทำยังไง', '', true, 1],
@@ -200,7 +209,7 @@ function apiRequestOtp_(user, b) {
   cache.put(dayKey, String(count + 1), 24 * 60 * 60);
   cache.put(mailDayKey, String(mailCount + 1), 24 * 60 * 60);
   sendOtpMail_(email, code, cfg);
-  log_('otp_sent', user.userId, email);
+  log_('otp_sent', user.userId, maskEmail_(email));
   return { ok: true, email: email, expiresIn: OTP_TTL_MS / 1000, cooldown: OTP_COOLDOWN_MS / 1000 };
 }
 
@@ -252,7 +261,7 @@ function apiVerifyOtp_(user, b) {
     lock.releaseLock();
   }
 
-  log_('verified', user.userId, row.student_id + ' ' + row.email);
+  log_('verified', user.userId, maskId_(row.student_id) + ' ' + maskEmail_(row.email));
   try { push_(user.userId, [cardFlex_(row, cfg)]); } catch (err) { log_('push_error', user.userId, String(err)); }
   return { ok: true, state: 'verified', card: cardPayload_(row, !b.lite, cfg) };
 }
@@ -732,6 +741,9 @@ function isUrl_(v) { return /^https:\/\/\S+$/i.test(str_(v)); }
 function isImageUrl_(v) { return isUrl_(v) && /\.(jpe?g|png)(\?\S*)?$/i.test(str_(v)); }
 function cut_(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function telOf_(v) { return str_(v).replace(/[^\d+]/g, ''); }
+// Log ไม่เก็บข้อมูลส่วนบุคคลเต็ม (ข้อมูลเต็มอยู่ในแท็บ Students ที่เดียว)
+function maskEmail_(e) { const m = /^([^@]{0,2})[^@]*(@.*)$/.exec(str_(e)); return m ? m[1] + '***' + m[2] : ''; }
+function maskId_(v) { const t = str_(v); return t.length > 5 ? t.slice(0, 2) + '***' + t.slice(-3) : '***'; }
 function hex_(bytes) { return bytes.map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join(''); }
 function nowStr_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm:ss'); }
 function fmtDate_(v, pattern) {
@@ -815,6 +827,7 @@ function getConfig_() {
   CONFIG_DEFAULTS.forEach(r => { cfg[r[0]] = r[1]; });
   if (MEMO_.live) MEMO_.cfg = cfg;
   readCached_('Config').forEach(r => { const k = str_(r.key); if (k) cfg[k] = r.value; });
+  if (isSplit_()) readCached_('Settings').forEach(r => { const k = str_(r.key); if (CONTENT_KEYS.indexOf(k) >= 0) cfg[k] = r.value; });
   return cfg;
 }
 
@@ -829,8 +842,24 @@ function db_() {
   return ss;
 }
 
+function isSplit_() {
+  if (!MEMO_.live) return !!prop_('CONTENT_SHEET_ID');
+  if (MEMO_.split === undefined) MEMO_.split = prop_('CONTENT_SHEET_ID');
+  return !!MEMO_.split;
+}
+
+function contentDb_() {
+  if (!isSplit_()) return db_();
+  if (MEMO_.css) return MEMO_.css;
+  const ss = SpreadsheetApp.openById(prop_('CONTENT_SHEET_ID'));
+  if (MEMO_.live) MEMO_.css = ss;
+  return ss;
+}
+
+function bookOf_(name) { return CONTENT_TABLES.indexOf(name) >= 0 ? contentDb_() : db_(); }
+
 function sheetOf_(name) {
-  const sh = db_().getSheetByName(name);
+  const sh = bookOf_(name).getSheetByName(name);
   if (!sh) throw new Error('ไม่พบแท็บ ' + name + ' — เมนู UBS MBA LINE → ตั้งค่าครั้งแรก');
   return sh;
 }
@@ -889,6 +918,7 @@ function onOpen() {
     .addItem('🔄 ดึงประกาศจากโฟลเดอร์ Drive ตอนนี้ + ตั้งให้ดึงเองทุก 15 นาที', 'enableNewsSync')
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addSeparator()
+    .addItem('🔒 แยกไฟล์เนื้อหาให้เจ้าหน้าที่ (PDPA)', 'splitContentSheet')
     .addItem('ตั้งค่าครั้งแรก / ซ่อมแท็บ', 'setup')
     .addToUi();
 }
@@ -901,10 +931,14 @@ function setup() {
   if (!ss) ss = SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.create('UBS MBA LINE – ฐานข้อมูล');
   props.setProperty('SHEET_ID', ss.getId());
 
+  MEMO_ = {};
+  const content = isSplit_() ? contentDb_() : ss;
   Object.keys(TABLES).forEach(name => {
-    let sh = ss.getSheetByName(name);
+    if (name === 'Settings' && !isSplit_()) return;
+    const book = CONTENT_TABLES.indexOf(name) >= 0 ? content : ss;
+    let sh = book.getSheetByName(name);
     const created = !sh;
-    if (!sh) sh = ss.insertSheet(name);
+    if (!sh) sh = book.insertSheet(name);
     if (created || sh.getLastRow() === 0) {
       const head = TABLES[name].map(p => p[1]);
       sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
@@ -918,7 +952,7 @@ function setup() {
   st.getRange('I:I').setNumberFormat('@');
   st.getRange('B2:B').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList([STATUS_OK, STATUS_REVOKED], true).build());
   ['FAQ', 'Announcements', 'Contacts', 'Programs'].forEach(n => {
-    const sh = ss.getSheetByName(n);
+    const sh = content.getSheetByName(n);
     const col = TABLES[n].findIndex(p => p[0] === 'show') + 1;
     sh.getRange(2, col, 200, 1).insertCheckboxes();
   });
@@ -934,7 +968,10 @@ function setup() {
 }
 
 function seed_(name, sh) {
-  if (name === 'Config') {
+  if (name === 'Settings') {
+    const rows = CONFIG_DEFAULTS.filter(r => CONTENT_KEYS.indexOf(r[0]) >= 0);
+    sh.getRange(2, 1, rows.length, 3).setValues(rows);
+  } else if (name === 'Config') {
     sh.getRange(2, 1, CONFIG_DEFAULTS.length, 3).setValues(CONFIG_DEFAULTS);
     sh.setColumnWidth(1, 200); sh.setColumnWidth(2, 380); sh.setColumnWidth(3, 420);
   } else if (name === 'FAQ') {
@@ -981,8 +1018,19 @@ function checkSetup() {
   const progs = programs_(cfg);
   progs.forEach(p => ok(isUrl_(p.scheduleUrl) || isUrl_(cfg.SCHEDULE_URL), 'ตารางเรียน: ' + p.name));
   ok(isUrl_(cfg.DOCUMENTS_URL), 'Config: DOCUMENTS_URL (Google Drive เอกสาร)');
+  if (isSplit_()) {
+    try { ok(true, 'แยกไฟล์เนื้อหาแล้ว (แชร์ไฟล์นี้ให้เจ้าหน้าที่): ' + contentDb_().getUrl()); } catch (err) { ok(false, 'เปิดไฟล์เนื้อหาไม่ได้: ' + String(err.message || err).slice(0, 80)); }
+    try {
+      const f = DriveApp.getFileById(prop_('SHEET_ID'));
+      const n = f.getEditors().length + f.getViewers().length;
+      lines.push((n <= 3 ? '✅' : '⚠️') + ' ไฟล์หลัก (ข้อมูลนักศึกษา) แชร์อยู่กับ ' + n + ' บัญชี — ควรมีเฉพาะผู้ดูแล');
+    } catch (err) { /* ignore */ }
+  } else {
+    lines.push('ℹ️ ยังไม่แยกไฟล์เนื้อหา — ใครแก้ไขชีตนี้ได้จะเห็นข้อมูลนักศึกษา (เมนู 🔒 แยกไฟล์เนื้อหา)');
+  }
   // ข้อมูลส่วนบุคคล: ชีตและโฟลเดอร์รูปต้องไม่เปิดให้ "ทุกคนที่มีลิงก์"
-  [['ชีตฐานข้อมูล (มีข้อมูลนักศึกษา)', prop_('SHEET_ID'), 'file'], ['โฟลเดอร์รูปถ่ายนักศึกษา', prop_('PHOTO_FOLDER_ID'), 'folder']].forEach(x => {
+  [['ชีตฐานข้อมูล (มีข้อมูลนักศึกษา)', prop_('SHEET_ID'), 'file'], ['โฟลเดอร์รูปถ่ายนักศึกษา', prop_('PHOTO_FOLDER_ID'), 'folder'],
+    ['ไฟล์เนื้อหา', prop_('CONTENT_SHEET_ID'), 'file']].forEach(x => {
     if (!x[1]) return;
     try {
       const it = x[2] === 'file' ? DriveApp.getFileById(x[1]) : DriveApp.getFolderById(x[1]);
@@ -993,7 +1041,8 @@ function checkSetup() {
   try {
     const handlers = ScriptApp.getProjectTriggers().map(t => t.getHandlerFunction());
     lines.push((handlers.indexOf('syncNewsFolder') >= 0 ? '✅' : 'ℹ️') + ' ดึงประกาศจาก Drive ทุก 15 นาที: ' + (handlers.indexOf('syncNewsFolder') >= 0 ? 'เปิดอยู่' : 'ยังไม่เปิด (เมนู 🔄)'));
-    lines.push((handlers.indexOf('onAnnouncementEdit') >= 0 ? '✅' : 'ℹ️') + ' ติ๊ก "แสดง" แล้วส่งเข้า LINE: ' + (handlers.indexOf('onAnnouncementEdit') >= 0 ? 'เปิดอยู่ (ส่งถึง ' + (autoTarget_(cfg) === 'students' ? 'นักศึกษาที่ยืนยันแล้ว' : autoTarget_(cfg) ? 'เพื่อนทุกคน' : 'ปิดใน Config') + ')' : 'ยังไม่เปิด (เมนู 🔔)'));
+    const auto = handlers.indexOf('onAnnouncementEdit') >= 0 || handlers.indexOf('onContentEdit') >= 0;
+    lines.push((auto ? '✅' : 'ℹ️') + ' ติ๊ก "แสดง" แล้วส่งเข้า LINE: ' + (auto ? 'เปิดอยู่ (ส่งถึง ' + (autoTarget_(cfg) === 'students' ? 'นักศึกษาที่ยืนยันแล้ว' : autoTarget_(cfg) ? 'เพื่อนทุกคน' : 'ปิดใน Config') + ')' : 'ยังไม่เปิด (เมนู 🔔)'));
   } catch (err) { /* ไม่มีสิทธิ์ดูทริกเกอร์ */ }
   lines.push('อีเมลส่งได้อีกวันนี้: ' + MailApp.getRemainingDailyQuota() + ' ฉบับ');
   lines.push('Webhook URL (ใส่ใน LINE Developers): ' + webhookUrl_());
@@ -1047,9 +1096,18 @@ function announcementMessage_(row) {
 // เลือกแถวในแท็บ Announcements แล้วกดเมนู → ยืนยันกลุ่มผู้รับ → ส่ง (มีแจ้งเตือนในไลน์)
 function sendAnnouncementForSelectedRow() {
   const ui = SpreadsheetApp.getUi();
-  const sh = SpreadsheetApp.getActiveSheet();
-  if (sh.getName() !== 'Announcements') return ui.alert('กรุณาไปที่แท็บ Announcements แล้วคลิกเลือกแถวประกาศที่จะส่งก่อน');
-  const rowIdx = sh.getActiveRange().getRow();
+  let sh = SpreadsheetApp.getActiveSheet();
+  let rowIdx;
+  if (isSplit_()) {
+    // แท็บ Announcements อยู่ในไฟล์เนื้อหา → ถามเลขแถว
+    const ans = ui.prompt('ส่งประกาศเข้า LINE', 'พิมพ์เลขแถวในแท็บ Announcements ของไฟล์เนื้อหา (เช่น 2)', ui.ButtonSet.OK_CANCEL);
+    if (ans.getSelectedButton() !== ui.Button.OK) return;
+    rowIdx = parseInt(ans.getResponseText(), 10);
+    sh = sheetOf_('Announcements');
+  } else {
+    if (sh.getName() !== 'Announcements') return ui.alert('กรุณาไปที่แท็บ Announcements แล้วคลิกเลือกแถวประกาศที่จะส่งก่อน');
+    rowIdx = sh.getActiveRange().getRow();
+  }
   const row = readRows_('Announcements').filter(r => r._row === rowIdx)[0];
   if (!row || !str_(row.title)) return ui.alert('แถวที่เลือกยังไม่มีหัวข้อประกาศ');
   const sentCol = ensureHeader_(sh, 'ส่งเข้า LINE เมื่อ');
@@ -1124,14 +1182,24 @@ function onAnnouncementEdit(e) {
   } finally { lock.releaseLock(); }
 }
 
+// ทริกเกอร์แก้ไขของไฟล์เนื้อหา: ล้างแคช (ข้อมูลใหม่ขึ้นใน LINE ทันที) + ส่งประกาศเมื่อติ๊ก "แสดง"
+function onContentEdit(e) {
+  bumpData_();
+  onAnnouncementEdit(e);
+}
+
+function installContentTrigger_() {
+  ScriptApp.getProjectTriggers().filter(t => ['onAnnouncementEdit', 'onContentEdit'].indexOf(t.getHandlerFunction()) >= 0).forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('onContentEdit').forSpreadsheet(contentDb_().getId()).onEdit().create();
+}
+
 // ติดตั้งทริกเกอร์ (กดครั้งเดียว ต้องอนุญาตสิทธิ์ "จัดการทริกเกอร์")
 function enableAutoAnnounce() {
   if (!readRows_('Config').some(r => str_(r.key) === 'AUTO_ANNOUNCE_TO')) {
     const d = CONFIG_DEFAULTS.filter(r => r[0] === 'AUTO_ANNOUNCE_TO')[0];
     sheetOf_('Config').appendRow(d);
   }
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'onAnnouncementEdit').forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('onAnnouncementEdit').forSpreadsheet(SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(prop_('SHEET_ID'))).onEdit().create();
+  installContentTrigger_();
   const target = autoTarget_(getConfig_());
   const msg = 'เปิดส่งประกาศอัตโนมัติแล้ว ✅\nติ๊ก "แสดง" ในแท็บ Announcements (แถวที่มีหัวข้อ) → ส่งเข้า LINE ทันที ' +
     (target === 'all' ? 'ถึงเพื่อนทุกคน' : target === 'students' ? 'ถึงนักศึกษาที่ยืนยันแล้ว' : '(ตอนนี้ปิดไว้ใน Config AUTO_ANNOUNCE_TO)') +
@@ -1257,4 +1325,54 @@ function enableNewsSync() {
   }
   try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
   return msg;
+}
+
+/* ================= PDPA: แยกไฟล์เนื้อหาออกจากข้อมูลนักศึกษา ================= */
+// สร้างไฟล์ใหม่ "เนื้อหา" (FAQ, Announcements, Contacts, Programs, Settings) ที่แชร์ให้เจ้าหน้าที่แก้ได้
+// ไฟล์นี้เหลือ Students, Config, Log + Apps Script + ค่าลับ → แชร์เฉพาะผู้ดูแล
+// ลิงก์ LINE / LIFF / Web app ไม่เปลี่ยน
+function splitContentSheet() {
+  let ui = null;
+  try { ui = SpreadsheetApp.getUi(); } catch (err) { /* editor */ }
+  const say = m => { if (ui) ui.alert(m); return m; };
+  if (prop_('CONTENT_SHEET_ID')) { MEMO_ = {}; return say('แยกไฟล์เนื้อหาไว้แล้ว:\n' + contentDb_().getUrl()); }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  let b;
+  try {
+    MEMO_ = {};
+    const a = db_();
+    const moved = ['FAQ', 'Announcements', 'Contacts', 'Programs'];
+    b = SpreadsheetApp.create('UBS MBA LINE – เนื้อหา (แชร์ให้เจ้าหน้าที่แก้ได้)');
+    moved.forEach(n => { const src = a.getSheetByName(n); if (src) src.copyTo(b).setName(n); });
+
+    // Settings = ค่าที่เจ้าหน้าที่แก้ได้ ย้ายมาจาก Config
+    const cfgSh = a.getSheetByName('Config');
+    const cfgVals = cfgSh.getDataRange().getValues();
+    const set = b.insertSheet('Settings');
+    const head = TABLES.Settings.map(p => p[1]);
+    set.getRange(1, 1, 1, 3).setValues([head]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
+    set.setFrozenRows(1);
+    const rows = CONTENT_KEYS.map(k => {
+      const cur = cfgVals.filter(v => String(v[0]).trim() === k).pop();
+      const def = CONFIG_DEFAULTS.filter(x => x[0] === k)[0] || [k, '', ''];
+      return [k, cur ? cur[1] : def[1], (cur && cur[2]) || def[2]];
+    });
+    set.getRange(2, 1, rows.length, 3).setValues(rows);
+    set.setColumnWidth(1, 200); set.setColumnWidth(2, 380); set.setColumnWidth(3, 420);
+    b.getSheets().filter(sh => /^(Sheet1|ชีต1|แผ่น1)$/.test(sh.getName())).forEach(sh => b.deleteSheet(sh));
+
+    // สลับไปใช้ไฟล์ใหม่ก่อน แล้วค่อยลบของเดิม (ระหว่างนี้คำขอจาก LINE อ่านไฟล์ใหม่ได้ครบ)
+    PropertiesService.getScriptProperties().setProperty('CONTENT_SHEET_ID', b.getId());
+    bumpData_();
+    moved.forEach(n => { const sh = a.getSheetByName(n); if (sh) a.deleteSheet(sh); });
+    for (let i = cfgVals.length - 1; i >= 1; i--) if (CONTENT_KEYS.indexOf(String(cfgVals[i][0]).trim()) >= 0) cfgSh.deleteRow(i + 1);
+    try { a.rename('UBS MBA LINE – ระบบ + ข้อมูลนักศึกษา (PDPA ห้ามแชร์)'); } catch (err) { /* ignore */ }
+    MEMO_ = {};
+    installContentTrigger_();
+    bumpData_();
+  } finally { lock.releaseLock(); }
+  log_('split_content', '', b.getId());
+  return say('แยกไฟล์แล้ว ✅\n\nไฟล์เนื้อหา (แชร์ให้เจ้าหน้าที่เป็นผู้แก้ไขได้):\n' + b.getUrl() +
+    '\n\nไฟล์นี้ (ข้อมูลนักศึกษา + โค้ด + ค่าลับ) แชร์เฉพาะผู้ดูแลเท่านั้น\nติ๊ก "แสดง" ประกาศในไฟล์เนื้อหาแล้วส่งเข้า LINE ได้เหมือนเดิม');
 }

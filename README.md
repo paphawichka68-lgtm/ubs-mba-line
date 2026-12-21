@@ -48,5 +48,5 @@
 - ใครแก้ไขชีตได้ = แก้ Apps Script และเห็นค่าลับได้ ให้สิทธิ์ผู้แก้ไขเฉพาะเจ้าหน้าที่ที่ไว้ใจ
 
 ## ทดสอบ
-- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (225 checks)
+- `node test/gas-harness.cjs` — จำลอง Apps Script, ทดสอบ flow ทั้งหมด (247 checks)
 - เปิด `liff/index.html?mock=1` (หรือ `?mock=verified`) ดูหน้าตาโดยไม่ต่อ LINE, รหัส OTP จำลอง = 123456

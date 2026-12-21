@@ -15,7 +15,7 @@ const quoted = []; // values written with a leading ' (stored as plain text, lik
 const cell = c => (typeof c === 'string' && c[0] === "'") ? (quoted.push(c), c.slice(1)) : c;
 let fileSeq = 0;
 
-function makeSheet(name) {
+function makeSheet(name, book) {
   const data = [];
   const width = () => Math.max(0, ...data.map(r => r.length));
   const pad = () => data.map(r => { const o = r.slice(); while (o.length < width()) o.push(''); return o; });
@@ -27,7 +27,10 @@ function makeSheet(name) {
     setValue(v) { return this.setValues([[v]]); }, getDisplayValue() { return String(this.getValues()[0][0] ?? ''); },
   });
   return {
-    _data: data, getName: () => name,
+    _data: data, getName: () => name, getParent: () => book,
+    setName(n) { if (book) { delete book._sheets[name]; book._sheets[n] = this; } name = n; return this; },
+    copyTo(target) { const c = target.insertSheet('Copy of ' + name); data.forEach(r => c._data.push(r.slice())); return c; },
+    deleteRow(i) { data.splice(i - 1, 1); },
     getDataRange: () => { reads.n++; return { getValues: () => pad().map(r => r.slice()) }; },
     getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
     appendRow(r) { data.push(r.map(cell)); },
@@ -35,14 +38,19 @@ function makeSheet(name) {
     setFrozenRows() {}, setColumnWidth() {}, deleteRows(s, n) { data.splice(s - 1, n); },
   };
 }
+function makeBook(id, map) {
+  const book = {
+    _sheets: map, _name: '', getId: () => id, rename(n) { book._name = n; }, getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id + '/edit',
+    getSheetByName: n => map[n] || null,
+    insertSheet: n => (map[n] = makeSheet(n, book)),
+    getSheets: () => Object.values(map),
+    deleteSheet(sh) { delete map[sh.getName()]; },
+  };
+  return book;
+}
 const sheets = {};
-const spreadsheet = {
-  getId: () => 'SHEET1',
-  getSheetByName: n => sheets[n] || null,
-  insertSheet: n => (sheets[n] = makeSheet(n)),
-  getSheets: () => Object.values(sheets),
-  deleteSheet() {},
-};
+const spreadsheet = makeBook('SHEET1', sheets);
+const books = { SHEET1: spreadsheet };
 
 let verifyAs = { sub: 'U_alice', name: 'Alice' };
 const ctx = {
@@ -51,7 +59,8 @@ const ctx = {
   CacheService: { getScriptCache: () => ({ get: k => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; } }) },
   LockService: { getScriptLock: () => ({ waitLock() {}, tryLock: () => true, releaseLock() {} }) },
   SpreadsheetApp: {
-    openById: () => spreadsheet, getActiveSpreadsheet: () => spreadsheet, create: () => spreadsheet,
+    openById: id => { if (!books[id]) throw new Error('no spreadsheet ' + id); return books[id]; }, getActiveSpreadsheet: () => spreadsheet,
+    create: name => { const id = 'SHEET' + (Object.keys(books).length + 1); const b = makeBook(id, {}); b._name = name; b.insertSheet('Sheet1'); return (books[id] = b); },
     newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
     getUi: () => { throw new Error('no ui'); },
   },
@@ -480,5 +489,77 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   // menu / triggers always read the live sheet
   reads.n = 0; ctx.getConfig_(); ctx.getConfig_();
   ok(reads.n === 2, 'outside web requests: no cache');
+}
+// --- PDPA: split content into a separate spreadsheet ---
+{
+  const triggers = [];
+  ctx.ScriptApp.getProjectTriggers = () => triggers.slice();
+  ctx.ScriptApp.deleteTrigger = t => triggers.splice(triggers.indexOf(t), 1);
+  ctx.ScriptApp.newTrigger = fn => ({
+    forSpreadsheet: id => ({ onEdit: () => ({ create: () => { const t = { getHandlerFunction: () => fn, id }; triggers.push(t); return t; } }) }),
+    timeBased: () => ({ everyMinutes: () => ({ create: () => { const t = { getHandlerFunction: () => fn }; triggers.push(t); return t; } }) }),
+  });
+  triggers.push({ getHandlerFunction: () => 'onAnnouncementEdit' }, { getHandlerFunction: () => 'syncNewsFolder' });
+  ctx.SpreadsheetApp.getUi = () => { throw new Error('no ui'); };
+  const officeBefore = sheets.Config._data.find(r => r[0] === 'OFFICE_PHONE')[1];
+  const annCount = sheets.Announcements._data.length;
+  ctx.splitContentSheet();
+  const B = books[props.CONTENT_SHEET_ID];
+  ok(B && B !== spreadsheet, 'content spreadsheet created');
+  ok(['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'].every(n => B.getSheetByName(n)) && !B.getSheetByName('Sheet1'), 'content tabs in new file');
+  ok(Object.keys(sheets).sort().join() === 'Config,Log,Students', 'main file keeps only Students/Config/Log');
+  ok(B._sheets.Announcements._data.length === annCount, 'announcements moved intact');
+  ok(!sheets.Config._data.some(r => r[0] === 'OFFICE_PHONE') && B._sheets.Settings._data.find(r => r[0] === 'OFFICE_PHONE')[1] === officeBefore, 'office settings moved to Settings');
+  ok(sheets.Config._data.some(r => r[0] === 'ALLOWED_EMAIL_DOMAINS') && !B._sheets.Settings._data.some(r => r[0] === 'ALLOWED_EMAIL_DOMAINS'), 'security config stays in main file');
+  ok(triggers.some(t => t.getHandlerFunction() === 'onContentEdit' && t.id === B.getId()) && !triggers.some(t => t.getHandlerFunction() === 'onAnnouncementEdit') && triggers.some(t => t.getHandlerFunction() === 'syncNewsFolder'), 'edit trigger moved to content file');
+  ok(/PDPA/.test(spreadsheet._name), 'main file renamed as PDPA');
+  ctx.splitContentSheet();
+  ok(Object.keys(books).length === 2, 'split is idempotent');
+  // bot keeps working from the content file
+  verifyAs = { sub: 'U_alice', name: 'Alice' };
+  hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
+  ok(JSON.stringify(lastReply()).includes('tel:045353000'), 'contact reply uses Settings in content file');
+  hook([textEv('ใช้ gmail ได้ไหม')], props.WEBHOOK_KEY);
+  ok(lastReply().messages[0].type === 'flex', 'FAQ from content file');
+  hook([textEv('ตารางเรียน')], props.WEBHOOK_KEY);
+  ok(JSON.stringify(lastReply()).includes('LOGI'), 'schedule from content file');
+  ok(api('status').state === 'verified', 'student lookup in main file');
+  // staff cannot weaken security from the content file
+  B._sheets.Settings._data.push(['ALLOWED_EMAIL_DOMAINS', 'gmail.com', ''], ['OFFICE_HOURS', '08:30–16:30', '']);
+  for (const k in cache) if (k.startsWith('otp')) delete cache[k];
+  ok(api('requestOtp', { email: 'x@gmail.com' }).error === 'email_domain', 'security keys in Settings ignored');
+  hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
+  ok(JSON.stringify(lastReply()).includes('08:30–16:30'), 'content keys in Settings applied');
+  // staff edit in content file → onContentEdit: cache cleared + tick sends announcement
+  const ann = B._sheets.Announcements;
+  for (const k in cache) delete cache[k];
+  hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
+  B._sheets.Settings._data.filter(r => r[0] === 'OFFICE_HOURS').forEach(r => { r[1] = '09:00–15:00'; });
+  ann._data.push(['2026-12-21', 'ประกาศจากไฟล์เนื้อหา', '', '', '', true]);
+  sheets.Config._data.filter(r => r[0] === 'AUTO_ANNOUNCE_TO').forEach(r => { r[1] = 'ทุกคน'; });
+  const before = sent.line.length;
+  ctx.onContentEdit({ range: { getSheet: () => ann, getRow: () => ann._data.length, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
+  ok(sent.line.slice(before).some(x => x.url.endsWith('/broadcast') && JSON.stringify(x.body).includes('ประกาศจากไฟล์เนื้อหา')), 'tick in content file broadcasts');
+  G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events: [textEv('ติดต่อเรา')] }) }, parameter: { key: props.WEBHOOK_KEY } });
+  ok(JSON.stringify(lastReply()).includes('09:00–15:00'), 'content edit visible without main-file onEdit');
+  // Log no longer stores full email / student id
+  for (const k in cache) if (k.startsWith('otp')) delete cache[k];
+  verifyAs = { sub: 'U_mask', name: 'M' };
+  api('requestOtp', { email: 'mask.test@ubu.ac.th' });
+  api('verifyOtp', { email: 'mask.test@ubu.ac.th', code: codeFromMail(), profile: { ...profile, studentId: '6677777123' }, photo });
+  const logs = sheets.Log._data.map(r => r.join(' ')).join('\n');
+  ok(logs.includes('ma***@ubu.ac.th') && logs.includes('66***123') && !logs.includes('mask.test@') && !logs.includes('6677777123'), 'log masks email + student id');
+  ok(G.readRows_('Students').some(r => r.email === 'mask.test@ubu.ac.th'), 'Students still has full data');
+  // menu send in split mode asks for row number
+  const ui = { ButtonSet: { YES_NO_CANCEL: 'ync', OK_CANCEL: 'oc' }, Button: { YES: 'YES', NO: 'NO', CANCEL: 'CANCEL', CLOSE: 'CLOSE', OK: 'OK' },
+    prompt: () => ({ getSelectedButton: () => 'OK', getResponseText: () => String(ann._data.length) }), alert: (...a) => a.length > 2 ? 'NO' : 'OK' };
+  ctx.SpreadsheetApp.getUi = () => ui; ctx.SpreadsheetApp.getActiveSheet = () => sheets.Students;
+  const b2 = sent.line.length;
+  ctx.sendAnnouncementForSelectedRow();
+  ok(sent.line.slice(b2).some(x => x.url.endsWith('/multicast')), 'admin menu sends by row number from content file');
+  ctx.SpreadsheetApp.getUi = () => { throw new Error('no ui'); };
+  ok(/แยกไฟล์เนื้อหาแล้ว/.test(ctx.checkSetup()), 'checkSetup shows split');
+  ctx.setup();
+  ok(Object.keys(sheets).sort().join() === 'Config,Log,Students' && B.getSheetByName('Settings'), 'setup after split does not recreate content tabs in main file');
 }
 console.log('PASS', n, 'checks');
