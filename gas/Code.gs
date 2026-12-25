@@ -550,7 +550,7 @@ function faqMenuMsg_() {
       });
     }
   });
-  return [{ type: 'flex', altText: 'คำถามที่พบบ่อย UBS MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles.slice(0, 12) } }];
+  return [{ type: 'flex', altText: 'คำถามที่พบบ่อย UBS MBA', contents: carousel_(bubbles.slice(0, 12)) }];
 }
 
 function faqAnswerMsg_(r) {
@@ -626,7 +626,7 @@ function scheduleMsg_(ev, cfg) {
     body: box_('vertical', [txt_('ตารางเรียน', { size: 'xs', color: COLOR.gold, weight: 'bold' }), txt_(p.code, { weight: 'bold', size: 'lg', color: COLOR.navy }), txt_(p.name, { size: 'sm', color: COLOR.gray })], { spacing: 'xs', paddingAll: '16px' }),
     footer: box_('vertical', [btn_('ดูตารางเรียน', p.scheduleUrl)], { paddingAll: '12px' }),
   }));
-  return [{ type: 'flex', altText: 'ตารางเรียน MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
+  return [{ type: 'flex', altText: 'ตารางเรียน MBA', contents: carousel_(bubbles) }];
 }
 
 function newsBubble_(r, full, noHero) {
@@ -651,7 +651,15 @@ function newsMsg_(cfg, group) {
   if (isUrl_(cfg.NEWS_URL) && bubbles.length < 12) {
     bubbles.push({ type: 'bubble', size: 'kilo', body: box_('vertical', [txt_('ดูประกาศทั้งหมด', { weight: 'bold', color: COLOR.navy, align: 'center' }), btn_('เปิด', str_(cfg.NEWS_URL), { margin: 'md' })], { justifyContent: 'center', paddingAll: '16px' }) });
   }
-  return [{ type: 'flex', altText: 'ประกาศคณะฯ ล่าสุด', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
+  return [{ type: 'flex', altText: 'ประกาศคณะฯ ล่าสุด', contents: carousel_(bubbles) }];
+}
+
+// LINE ไม่ยอมให้ carousel มี bubble ต่างขนาดกัน (400 "not allowed to mix different bubble size") → ปรับทุกใบให้เท่าใบที่ใหญ่สุด
+const BUBBLE_SIZES = ['nano', 'micro', 'deca', 'hecto', 'kilo', 'mega', 'giga'];
+function carousel_(bubbles) {
+  if (bubbles.length === 1) return bubbles[0];
+  const size = BUBBLE_SIZES[Math.max.apply(null, bubbles.map(b => BUBBLE_SIZES.indexOf(b.size || 'mega')))];
+  return { type: 'carousel', contents: bubbles.map(b => Object.assign({}, b, { size: size })) };
 }
 
 function contactMsg_(cfg) {
@@ -686,7 +694,7 @@ function contactMsg_(cfg) {
     bubbles.push(b);
   });
   if (!bubbles.length) return [textMsg_('เจ้าหน้าที่กำลังอัปเดตข้อมูลการติดต่อ กรุณาพิมพ์คำถามไว้ในแชทนี้ได้เลย')];
-  return [{ type: 'flex', altText: 'ติดต่อ UBS MBA', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles.slice(0, 12) } }];
+  return [{ type: 'flex', altText: 'ติดต่อ UBS MBA', contents: carousel_(bubbles.slice(0, 12)) }];
 }
 
 function cardFlex_(st, cfg) {
@@ -1841,7 +1849,7 @@ function pendingMsgs_() {
   const rows = readRows_('Students').filter(r => str_(r.status) === STATUS_PENDING && str_(r.line_user_id));
   if (!rows.length) return [textMsg_('ไม่มีคำขอศิษย์เก่าค้างอยู่ ✅')];
   const bubbles = rows.slice(0, 10).map(alumniBubble_);
-  const msgs = [{ type: 'flex', altText: 'คำขอยืนยันศิษย์เก่า ' + rows.length + ' รายการ', contents: bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles } }];
+  const msgs = [{ type: 'flex', altText: 'คำขอยืนยันศิษย์เก่า ' + rows.length + ' รายการ', contents: carousel_(bubbles) }];
   if (rows.length > 10) msgs.push(textMsg_('ยังมีอีก ' + (rows.length - 10) + ' คำขอ — อนุมัติชุดนี้แล้วกดดูอีกครั้ง'));
   return msgs;
 }

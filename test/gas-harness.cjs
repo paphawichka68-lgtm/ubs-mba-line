@@ -107,6 +107,11 @@ const ctx = {
       if (url.endsWith('/quota')) return { getResponseCode: () => 200, getContentText: () => '{"type":"limited","value":300}' };
       if (url.endsWith('/quota/consumption')) return { getResponseCode: () => 200, getContentText: () => '{"totalUsage":12}' };
       sent.line.push({ url, body: JSON.parse(opts.payload), auth: opts.headers && opts.headers.Authorization, method: opts.method });
+      { // same rule as LINE: one carousel may not mix bubble sizes (400)
+        const msgs = (JSON.parse(opts.payload).messages || []);
+        const bad = msgs.find(m => m.type === 'flex' && m.contents && m.contents.type === 'carousel' && new Set(m.contents.contents.map(x => x.size || 'mega')).size > 1);
+        if (bad) { sent.line.pop(); sent.rejected = (sent.rejected || 0) + 1; return { getResponseCode: () => 400, getContentText: () => '{"message":"A message (messages[0]) in the request body is invalid","details":[{"message":"not allowed to mix different bubble size in a carousel","property":"contents"}]}' }; }
+      }
       return { getResponseCode: () => 200, getContentText: () => '{}' };
     },
   },
@@ -226,6 +231,7 @@ sheets.Contacts._data[1] = ['คุณเอ', 'เจ้าหน้าที�
 hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
 m = lastReply().messages[0];
 ok(m.contents.type === 'carousel' && m.contents.contents.length === 2, 'contact carousel');
+ok(new Set(m.contents.contents.map(x => x.size)).size === 1 && !sent.rejected, 'office + staff cards: one bubble size (LINE rejects mixed sizes)');
 ok(JSON.stringify(m).includes('tel:045353000') && JSON.stringify(m).includes('https://line.me/ti/p/~mba.admin'), 'tel + line links');
 sheets.Contacts._data[1][2] = 875438027; // ชีตตัดเลข 0 นำหน้า
 hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
