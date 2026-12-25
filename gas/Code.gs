@@ -2061,6 +2061,21 @@ function statsOf_(events, days) {
 }
 
 /* ------------------------------ Dashboard ------------------------------ */
+// ไฟล์ Dashboard (ไม่มีข้อมูลส่วนตัว แชร์ให้ผู้บริหารได้)
+//  • แท็บ Dashboard = การ์ดตัวเลข + กราฟ + ตัวกรอง (ช่วงเวลา / กลุ่มผู้ใช้) — เป็นสูตรทั้งหมด เปลี่ยนตัวกรองแล้วตัวเลขเปลี่ยนทันที
+//  • แท็บ รายละเอียด = คำถาม FAQ ยอดนิยม + ข้อความที่บอทตอบไม่ได้ทั้งหมด (ตามตัวกรองเดียวกัน)
+//  • แท็บซ่อน d_daily / d_actions / d_unans / d_users = ตัวเลขรวมรายวัน (ไม่มี userId) เขียนใหม่ทุกชั่วโมง · calc = สูตรช่วยคำนวณ
+// หน้าตาสร้างครั้งเดียว (เปลี่ยน DASH_LAYOUT เพื่อสร้างใหม่) — ทุกชั่วโมงเขียนแค่ข้อมูล + ภาพรวมตอนนี้ + เวลาอัปเดต
+const DASH_LAYOUT = '14';
+const DASH_PERIODS = [['7 วันล่าสุด', 7], ['30 วันล่าสุด', 30], ['90 วันล่าสุด', 90], ['1 ปีล่าสุด', 365]];
+const DASH_GROUPS = ['student', 'alumni', 'pending', 'guest'];
+const DASH_ALL = 'ทุกกลุ่ม';
+const DASH_DATA = ['d_daily', 'd_actions', 'd_unans', 'd_users'];
+const DASH_OLD_TABS = ['สรุป', 'รายวัน', 'เมนูที่ใช้', 'คำถามยอดนิยม', 'คำถามที่ตอบไม่ได้', 'กลุ่มผู้ใช้'];
+const DASH = { page: '#F3F5F9', card: '#FFFFFF', line: '#E1E6EF', grid: '#EDF0F5', panel: '#EEF2F9', navy: COLOR.navy, text: '#1F2A44', muted: '#5B6B8C', soft: '#C9D3EA', font: 'Sarabun' };
+const TH_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+// ตำแหน่งในแท็บ Dashboard (คอลัมน์การ์ด B D F H J L N P R · คั่นด้วยคอลัมน์แคบ)
+const DASH_CELL = { updated: 'P2', period: 'P6', group: 'P9', snapRow: 12, snapCol: 18 };
 
 function dashboardBook_() {
   const id = prop_('DASHBOARD_ID');
@@ -2068,89 +2083,315 @@ function dashboardBook_() {
   const ss = SpreadsheetApp.create('UBS MBA LINE – Dashboard (ไม่มีข้อมูลส่วนตัว แชร์ให้ผู้บริหารได้)');
   const props = PropertiesService.getScriptProperties();
   props.setProperty('DASHBOARD_ID', ss.getId());
-  props.setProperty('DASHBOARD_CHARTS', '');
+  props.setProperty('DASHBOARD_LAYOUT', '');
   return ss;
 }
 
-function writeTab_(ss, name, rows) {
+function thDateTime_(d) {
+  const f = p => Utilities.formatDate(d, TZ, p);
+  return Number(f('dd')) + ' ' + TH_MONTHS[Number(f('MM')) - 1] + ' ' + (Number(f('yyyy')) + 543) + ' ' + f('HH:mm') + ' น.';
+}
+
+// รวมประวัติ 1 ปีเป็นตัวเลขรายวัน × กลุ่ม (ไม่มี userId) + จำนวนคนไม่ซ้ำของแต่ละช่วงเวลา
+function dashData_(events) {
+  const day = i => Utilities.formatDate(new Date(Date.now() - i * 864e5), TZ, 'yyyy-MM-dd');
+  const cut = {}, users = {};
+  DASH_PERIODS.forEach(p => { cut[p[1]] = day(p[1] - 1); users[p[1]] = {}; });
+  const daily = {}, acts = {}, unans = {};
+  events.forEach(r => {
+    const d = timeStr_(r[0]).slice(0, 10);
+    if (!d || d < cut[365]) return;
+    const uid = str_(r[1]), g = str_(r[2]) || GROUP_TH.guest, kind = str_(r[3]), action = str_(r[4]), text = str_(r[5]), ans = str_(r[6]);
+    if (g === GROUP_TH.admin) return;
+    const dk = d + '|' + g;
+    const x = daily[dk] = daily[dk] || [d, g, 0, 0, 0, 0, 0];
+    if (kind === KIND_TH.follow) { x[5]++; return; }
+    if (kind === KIND_TH.unfollow) { x[6]++; return; }
+    x[2]++;
+    if (ans === 'ใช่') x[3]++;
+    if (ans === 'ไม่') {
+      x[4]++;
+      if (text) { const k = dk + '|' + text.toLowerCase(); (unans[k] = unans[k] || [d, g, text, 0])[3]++; }
+    }
+    if (action) {
+      const faq = action.indexOf('FAQ: ') === 0;
+      const add = (type, name) => { const k = dk + '|' + type + '|' + name; (acts[k] = acts[k] || [d, g, type, name, 0])[4]++; };
+      add('เมนู', faq ? 'คำถาม (FAQ)' : action);
+      if (faq) add('FAQ', action.slice(5));
+    }
+    DASH_PERIODS.forEach(p => {
+      if (d < cut[p[1]]) return;
+      const u = users[p[1]];
+      (u[g] = u[g] || {})[uid] = 1;
+      (u[DASH_ALL] = u[DASH_ALL] || {})[uid] = 1;
+    });
+  });
+  const rows = o => Object.keys(o).sort().map(k => { const r = o[k].slice(); r[0] = Utilities.parseDate(r[0], TZ, 'yyyy-MM-dd'); return r; });
+  const u = [];
+  DASH_PERIODS.forEach(p => [DASH_ALL].concat(DASH_GROUPS.map(g => GROUP_TH[g])).forEach(g => u.push([p[1], g, Object.keys(users[p[1]][g] || {}).length])));
+  return { daily: rows(daily), acts: rows(acts), unans: rows(unans), users: u };
+}
+
+function writeData_(ss, name, head, rows) {
   const sh = ss.getSheetByName(name) || ss.insertSheet(name);
-  const w = Math.max.apply(null, rows.map(r => r.length));
+  const all = [head].concat(rows.map(r => r.map(safeCell_)));
+  if (sh.getMaxRows() < all.length + 1) sh.insertRowsAfter(sh.getMaxRows(), all.length + 1 - sh.getMaxRows());
   sh.clearContents();
-  sh.getRange(1, 1, rows.length, w).setValues(rows.map(r => { const o = r.map(safeCell_); while (o.length < w) o.push(''); return o; }));
-  sh.getRange(1, 1, 1, w).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
-  sh.setFrozenRows(1);
+  sh.getRange(1, 1, all.length, head.length).setValues(all);
   return sh;
 }
 
-const top_ = (o, n) => Object.keys(o).map(k => [k, o[k]]).sort((a, b) => b[1] - a[1]).slice(0, n);
-const padRows_ = (rows, n, w) => { const o = rows.slice(0, n); while (o.length < n) o.push(new Array(w).fill('')); return o; };
-
-/** ทริกเกอร์รายชั่วโมง + เมนู: สรุปตัวเลขลงไฟล์ Dashboard (ไม่มีชื่อ/ข้อมูลติดต่อ) แล้วลบประวัติเกิน 1 ปี */
+/** ทริกเกอร์รายชั่วโมง + เมนู: เขียนตัวเลขลงไฟล์ Dashboard (ไม่มีชื่อ/ข้อมูลติดต่อ) แล้วลบประวัติเกิน 1 ปี */
 function refreshDashboard() {
   try { syncLineAudiences(); } catch (err) { log_('audience_error', '', String(err).slice(0, 300)); }
+  // ทริกเกอร์รายชั่วโมงกับเมนูอาจทำงานพร้อมกัน → ให้ทีละรอบ (ไม่ใช้ script lock เพราะจะทำให้บอทตอบช้า)
+  const cache = CacheService.getScriptCache();
+  if (cache.get('dash_busy')) return prop_('DASHBOARD_ID') ? 'https://docs.google.com/spreadsheets/d/' + prop_('DASHBOARD_ID') + '/edit' : '';
+  cache.put('dash_busy', '1', 300);
+  try { return refreshDashboardNow_(); } finally { cache.remove('dash_busy'); }
+}
+
+function refreshDashboardNow_() {
   purgeEvents_();
   const ss = dashboardBook_();
-  const ev = readEvents_();
-  const s30 = statsOf_(ev, 30), s7 = statsOf_(ev, 7);
+  try { if (ss.getSpreadsheetTimeZone() !== TZ) ss.setSpreadsheetTimeZone(TZ); } catch (err) { /* ignore */ }
+  const data = dashData_(readEvents_());
+  writeData_(ss, 'd_daily', ['วันที่', 'กลุ่ม', 'การใช้งาน', 'ตอบได้', 'ตอบไม่ได้', 'เพิ่มเพื่อน', 'บล็อก'], data.daily);
+  writeData_(ss, 'd_actions', ['วันที่', 'กลุ่ม', 'ประเภท', 'หัวข้อ', 'ครั้ง'], data.acts);
+  writeData_(ss, 'd_unans', ['วันที่', 'กลุ่ม', 'ข้อความ', 'ครั้ง'], data.unans);
+  writeData_(ss, 'd_users', ['ช่วง (วัน)', 'กลุ่ม', 'คน'], data.users);
+  ensureDashboardLayout_(ss);
   const st = readRows_('Students');
   const cnt = k => st.filter(r => str_(r.status) === k).length;
-  let friends = '', blocks = '';
+  let friends = '–', blocks = '–';
   try {
     const y = Utilities.formatDate(new Date(Date.now() - 864e5), TZ, 'yyyyMMdd');
     const f = lineGet_('https://api.line.me/v2/bot/insight/followers?date=' + y);
     if (f && f.status === 'ready') { friends = f.followers; blocks = f.blocks; }
   } catch (err) { /* ไม่มีสิทธิ์ insight ก็ข้าม */ }
-  const asked = s30.answered + s30.unanswered;
-  writeTab_(ss, 'สรุป', [
-    ['UBS MBA LINE – Dashboard', ''],
-    ['อัปเดตล่าสุด', nowStr_()],
-    ['', ''],
-    ['ตัวชี้วัด', 'ค่า'],
-    ['เพื่อนใน LINE OA ทั้งหมด (เมื่อวาน)', friends],
-    ['บล็อกสะสม', blocks],
-    ['นักศึกษาปัจจุบันที่ยืนยันแล้ว', cnt(STATUS_OK)],
-    ['ศิษย์เก่าที่ยืนยันแล้ว', cnt(STATUS_ALUMNI)],
-    ['ศิษย์เก่ารออนุมัติ', cnt(STATUS_PENDING)],
-    ['ผู้ใช้งาน 7 วัน (คน)', Object.keys(s7.users).length],
-    ['ผู้ใช้งาน 30 วัน (คน)', Object.keys(s30.users).length],
-    ['ข้อความ/การกด 30 วัน (ครั้ง)', s30.msgs],
-    ['บอทตอบได้ 30 วัน', asked ? Math.round(s30.answered * 100 / asked) + '%' : '-'],
-    ['เพิ่มเพื่อนใหม่ 30 วัน', s30.follow],
-    ['บล็อก 30 วัน', s30.unfollow],
-    ['', ''],
-    ['หมายเหตุ', 'ไม่มีชื่อ/ข้อมูลติดต่อของผู้ใช้ · ข้อความถูกปิดเบอร์ อีเมล รหัสอัตโนมัติ · อัปเดตเองทุกชั่วโมง · ไม่นับการใช้งานของแอดมิน'],
-  ]);
-  const daily = [];
-  for (let i = 29; i >= 0; i--) {
-    const d = Utilities.formatDate(new Date(Date.now() - i * 864e5), TZ, 'yyyy-MM-dd');
-    const x = s30.daily[d] || { users: {}, msgs: 0, answered: 0, unanswered: 0, follow: 0, unfollow: 0 };
-    daily.push([d, Object.keys(x.users).length, x.msgs, x.answered, x.unanswered, x.follow, x.unfollow]);
-  }
-  writeTab_(ss, 'รายวัน', [['วันที่', 'ผู้ใช้ (คน)', 'ข้อความ/การกด', 'ตอบได้', 'ตอบไม่ได้', 'เพิ่มเพื่อน', 'บล็อก']].concat(daily));
-  writeTab_(ss, 'เมนูที่ใช้', [['เมนู / หัวข้อ (30 วัน)', 'จำนวนครั้ง']].concat(padRows_(top_(s30.actions, 15), 15, 2)));
-  writeTab_(ss, 'คำถามยอดนิยม', [['คำถามใน FAQ ที่ถูกถาม (30 วัน)', 'จำนวนครั้ง']].concat(top_(s30.faq, 30)));
-  const un = Object.keys(s30.unans).map(k => s30.unans[k]).sort((a, b) => b.n - a.n || (a.last < b.last ? 1 : -1)).slice(0, 100);
-  writeTab_(ss, 'คำถามที่ตอบไม่ได้', [['ข้อความที่บอทตอบไม่ได้ (30 วัน) — ใช้เพิ่มคำถามใน FAQ', 'จำนวนครั้ง', 'ล่าสุด']].concat(un.map(u => [u.text, u.n, u.last])));
-  writeTab_(ss, 'กลุ่มผู้ใช้', [['กลุ่มผู้ใช้ (30 วัน)', 'คน']].concat(['student', 'alumni', 'pending', 'guest'].map(g => [GROUP_TH[g], s30.groups[GROUP_TH[g]] || 0])));
-  ss.getSheets().forEach(sh => { if (/^(Sheet1|ชีต1|แผ่น1)$/.test(sh.getName()) && ss.getSheets().length > 1) ss.deleteSheet(sh); });
-  ensureCharts_(ss);
+  const dash = ss.getSheetByName('Dashboard');
+  [friends, blocks, cnt(STATUS_OK), cnt(STATUS_ALUMNI), cnt(STATUS_PENDING)].forEach((v, i) => dash.getRange(DASH_CELL.snapRow + i, DASH_CELL.snapCol).setValue(v));
+  dash.getRange(DASH_CELL.updated).setValue('อัปเดต ' + thDateTime_(new Date()));
+  ss.getSheetByName('calc').getRange('B1').setValue(Utilities.parseDate(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), TZ, 'yyyy-MM-dd'));
   return ss.getUrl();
 }
 
-function ensureCharts_(ss) {
-  if (prop_('DASHBOARD_CHARTS') === ss.getId()) return;
-  const sum = ss.getSheetByName('สรุป');
-  sum.getCharts().forEach(c => sum.removeChart(c));
-  const chart = (type, range, row, col, title, w, h, more) => {
-    let b = sum.newChart()[type]().addRange(range).setPosition(row, col, 0, 0).setOption('title', title).setOption('width', w).setOption('height', h);
-    Object.keys(more || {}).forEach(k => { b = b.setOption(k, more[k]); });
-    sum.insertChart(b.build());
+// สร้างหน้าตา Dashboard (ครั้งแรก / เมื่อเปลี่ยน DASH_LAYOUT) — ลบแท็บแบบเดิมทิ้ง
+function ensureDashboardLayout_(ss) {
+  const key = ss.getId() + ':' + DASH_LAYOUT;
+  if (prop_('DASHBOARD_LAYOUT') === key && ss.getSheetByName('Dashboard') && ss.getSheetByName('calc')) return false;
+  try {
+    buildDashboardLayout_(ss);
+  } catch (err) {
+    // ลบแท็บที่มีกราฟแล้วสร้างแท็บใหม่ทันที Sheets มัก timeout ในรอบแรก → รอแล้วสร้างใหม่ทั้งชุดอีกครั้ง
+    log_('dashboard_retry', '', String(err).slice(0, 200));
+    Utilities.sleep(3000);
+    buildDashboardLayout_(ss);
+  }
+  PropertiesService.getScriptProperties().setProperty('DASHBOARD_LAYOUT', key);
+  return true;
+}
+
+function buildDashboardLayout_(ss) {
+  // Sheets ลบแท็บที่มองเห็นแท็บสุดท้ายไม่ได้ → ใส่แท็บชั่วคราวไว้ระหว่างสร้างใหม่
+  const tmp = ss.getSheetByName('_building') || ss.insertSheet('_building');
+  DASH_OLD_TABS.concat(['Dashboard', 'รายละเอียด', 'calc']).forEach(n => { const sh = ss.getSheetByName(n); if (sh) ss.deleteSheet(sh); });
+  SpreadsheetApp.flush();
+  // สร้างทุกแท็บก่อนใส่สูตร (สูตรที่อ้างแท็บที่ยังไม่มีจะค้างเป็น #REF!)
+  const calc = ss.insertSheet('calc'), dash = ss.insertSheet('Dashboard'), detail = ss.insertSheet('รายละเอียด');
+  buildDashCalc_(calc);
+  buildDashboard_(dash);
+  buildDashDetail_(detail);
+  ss.getSheets().forEach(sh => { if (/^(Sheet1|ชีต1|แผ่น1)$/.test(sh.getName())) ss.deleteSheet(sh); });
+  ss.deleteSheet(tmp);
+  DASH_DATA.concat(['calc']).forEach(n => { try { ss.getSheetByName(n).hideSheet(); } catch (err) { /* ignore */ } });
+  try { ss.setActiveSheet(dash); ss.moveActiveSheet(1); } catch (err) { /* ignore */ }
+}
+
+// สูตรกลาง: ตัวกรอง → ช่วงวันที่ / เงื่อนไขกลุ่ม + ข้อมูลของกราฟ
+function buildDashCalc_(c) {
+  const sw = DASH_PERIODS.map(p => '"' + p[0] + '",' + p[1]).join(',');
+  const mon = 'CHOOSE(MONTH(x),' + TH_MONTHS.map(m => '"' + m + '"').join(',') + ')';
+  const rows = [
+    ['วันที่ข้อมูล', ''],
+    ['ช่วงเวลา', '=Dashboard!' + DASH_CELL.period],
+    ['จำนวนวัน', '=IFERROR(SWITCH(B2,' + sw + '),30)'],
+    ['วันเริ่ม', '=B1-B3+1'],
+    ['กลุ่ม', '=IF(Dashboard!' + DASH_CELL.group + '="","' + DASH_ALL + '",Dashboard!' + DASH_CELL.group + ')'],
+    ['เงื่อนไข SUMIFS', '=IF(B5="' + DASH_ALL + '","*",B5)'],
+    ['เงื่อนไข QUERY', '=IF(B5="' + DASH_ALL + '",""," and B = \'"&B5&"\'")'],
+    ['วันเริ่ม QUERY', '="date \'"&YEAR(B4)&"-"&TEXT(MONTH(B4),"00")&"-"&TEXT(DAY(B4),"00")&"\'"'],
+    ['ป้ายชื่อ', '=B2&IF(B5="' + DASH_ALL + '",""," · "&B5)'],
+  ];
+  c.getRange(1, 1, rows.length, 2).setValues(rows.map(r => [r[0], '']));
+  rows.forEach((r, i) => { if (r[1]) c.getRange(i + 1, 2).setFormula(r[1]); });
+  c.getRange('B1').setNumberFormat('yyyy-mm-dd');
+  // กราฟการใช้งาน: ≤30 วัน = รายวัน · 90 วัน = รายสัปดาห์ (13) · 1 ปี = รายเดือน (12)
+  c.getRange('D1:E1').setValues([['ช่วง', 'การใช้งาน (ครั้ง)']]);
+  c.getRange('D2').setFormula('=LET(days,$B$3,asof,$B$1,n,IF(days<=30,days,IF(days<=90,13,12)),step,IF(days<=30,1,7),' +
+    'b,MAP(SEQUENCE(n,1,1-n,1),LAMBDA(i,IF(days<=90,asof+step*i-(step-1),EDATE(DATE(YEAR(asof),MONTH(asof),1),i)))),' +
+    // ป้ายสั้นพอให้วางแนวนอนได้: 7 วัน "25 ธ.ค." · 30 วัน "25" · 90 วัน (รายสัปดาห์) "25/12" · 1 ปี "ธ.ค."
+    'lab,MAP(b,LAMBDA(x,IF(days<=7,DAY(x)&" "&' + mon + ',IF(days<=30,DAY(x)&"",IF(days<=90,DAY(x)&"/"&MONTH(x),' + mon + '))))),' +
+    'v,MAP(b,LAMBDA(x,SUMIFS(d_daily!$C:$C,d_daily!$A:$A,">="&x,d_daily!$A:$A,"<"&IF(days<=30,x+1,IF(days<=90,x+7,EDATE(x,1))),d_daily!$B:$B,$B$6))),' +
+    'HSTACK(lab,v))');
+  // โดนัท: ผู้ใช้ตามกลุ่ม (ตามช่วงเวลา ไม่ขึ้นกับตัวกรองกลุ่ม)
+  c.getRange('G1:H1').setValues([['กลุ่ม', 'คน']]);
+  DASH_GROUPS.forEach((g, i) => {
+    c.getRange(i + 2, 7).setValue(GROUP_TH[g]);
+    c.getRange(i + 2, 8).setFormula('=SUMIFS(d_users!$C:$C,d_users!$A:$A,$B$3,d_users!$B:$B,G' + (i + 2) + ')');
+  });
+  // เมนูยอดนิยม 8 อันดับ + ข้อความที่ตอบไม่ได้ 10 อันดับ
+  c.getRange('J1').setFormula('=IFERROR(QUERY(d_actions!$A:$E,"select D, sum(E) where C = \'เมนู\' and A >= "&$B$8&$B$7&" group by D order by sum(E) desc limit 8 label D \'หัวข้อ\', sum(E) \'ครั้ง\'",1),{"หัวข้อ","ครั้ง"})');
+  c.getRange('M1').setFormula('=IFERROR(QUERY(d_unans!$A:$D,"select C, sum(D) where A >= "&$B$8&$B$7&" group by C order by sum(D) desc limit 10 label C \'\', sum(D) \'\'",1),"")');
+}
+
+function buildDashboard_(sh) {
+  const W = [20, 118, 12, 118, 12, 118, 12, 118, 12, 118, 12, 118, 12, 118, 12, 118, 12, 118, 20];
+  const H = [16, 40, 22, 14, 24, 40, 24, 20, 34].concat(new Array(12).fill(21), [12, 16, 34, 24], new Array(10).fill(24), [12, 24, 16]);
+  try { if (sh.getMaxColumns() > W.length) sh.deleteColumns(W.length + 1, sh.getMaxColumns() - W.length); } catch (err) { /* ignore */ }
+  try { if (sh.getMaxRows() > H.length) sh.deleteRows(H.length + 1, sh.getMaxRows() - H.length); } catch (err) { /* ignore */ }
+  W.forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  H.forEach((h, i) => sh.setRowHeightsForced(i + 1, 1, h));
+  sh.setHiddenGridlines(true);
+  sh.getRange(1, 1, H.length, W.length).setBackground(DASH.page).setFontFamily(DASH.font).setFontSize(10).setFontColor(DASH.text)
+    .setVerticalAlignment('middle').setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
+  const R = a1 => sh.getRange(a1);
+  const card = (a1, bg) => R(a1).setBackground(bg || DASH.card).setBorder(true, true, true, true, null, null, DASH.line, SpreadsheetApp.BorderStyle.SOLID);
+  const daily = col => 'SUMIFS(d_daily!$' + col + ':$' + col + ',d_daily!$A:$A,">="&calc!$B$4,d_daily!$B:$B,calc!$B$6)';
+
+  // หัวเรื่อง
+  R('B2:N2').merge().setValue('UBS MBA LINE · Dashboard การใช้งาน').setFontSize(18).setFontWeight('bold').setFontColor(DASH.navy);
+  R('B3:N3').merge().setValue('สถิติการใช้งานบอท LINE ของหลักสูตร MBA · ไม่มีข้อมูลส่วนตัว').setFontSize(10).setFontColor(DASH.muted);
+  R('P2:R2').merge().setHorizontalAlignment('right').setFontSize(9).setFontColor(DASH.muted);
+  R('P3:R3').merge().setValue('อัปเดตเองทุกชั่วโมง').setHorizontalAlignment('right').setFontSize(9).setFontColor(DASH.muted);
+
+  // การ์ดตัวเลข (ผู้ใช้งาน = จุดเด่น)
+  const kpis = [
+    ['B', 'D', 'ผู้ใช้งาน', '=IFERROR(SUMIFS(d_users!$C:$C,d_users!$A:$A,calc!$B$3,d_users!$B:$B,calc!$B$5),0)', '="คน · "&calc!$B$9', '#,##0'],
+    ['F', 'F', 'การใช้งาน', '=' + daily('C'), 'ครั้ง', '#,##0'],
+    ['H', 'H', 'บอทตอบได้', '=LET(a,' + daily('D') + ',u,' + daily('E') + ',IF(a+u=0,"–",a/(a+u)))', 'ของคำถามและเมนู', '0%'],
+    ['J', 'J', 'ตอบไม่ได้', '=' + daily('E'), 'ข้อความ', '#,##0'],
+    ['L', 'L', 'เพิ่มเพื่อนใหม่', '=' + daily('F'), 'คน', '#,##0'],
+    ['N', 'N', 'บล็อก', '=' + daily('G'), 'คน', '#,##0'],
+  ];
+  kpis.forEach((k, i) => {
+    const hero = i === 0, bg = hero ? DASH.navy : DASH.card;
+    card(k[0] + '5:' + k[1] + '7', bg);
+    R(k[0] + '5:' + k[1] + '5').merge().setValue(k[2]).setFontSize(10).setFontWeight('bold').setFontColor(hero ? DASH.soft : DASH.muted).setVerticalAlignment('bottom');
+    R(k[0] + '6:' + k[1] + '6').merge().setFormula(k[3]).setNumberFormat(k[5]).setFontSize(hero ? 24 : 20).setFontWeight('bold').setFontColor(hero ? '#FFFFFF' : DASH.navy).setHorizontalAlignment('left');
+    const sub = R(k[0] + '7:' + k[1] + '7').merge().setFontSize(9).setFontColor(hero ? DASH.soft : DASH.muted).setVerticalAlignment('top');
+    if (k[4].charAt(0) === '=') sub.setFormula(k[4]); else sub.setValue(k[4]);
+  });
+
+  // การ์ดกราฟ + ตาราง
+  const title = (a1, f) => R(a1).merge().setFormula(f).setFontSize(11).setFontWeight('bold').setFontColor(DASH.navy);
+  card('B9:H22'); title('B9:H9', '="การใช้งานบอท · "&calc!$B$9');
+  card('J9:N22'); title('J9:N9', '="ผู้ใช้แยกตามกลุ่ม · "&calc!$B$2');
+  card('B24:H36'); title('B24:H24', '="ข้อความที่บอทตอบไม่ได้ · "&calc!$B$9');
+  card('J24:N36'); title('J24:N24', '="เมนูที่ใช้มากที่สุด · "&calc!$B$9');
+  R('B25:F25').merge().setValue('ข้อความ (ใช้เพิ่มคำถามใน FAQ)').setFontSize(9).setFontWeight('bold').setFontColor(DASH.muted);
+  R('H25').setValue('ครั้ง').setFontSize(9).setFontWeight('bold').setFontColor(DASH.muted).setHorizontalAlignment('right');
+  for (let i = 0; i < 10; i++) {
+    const r = 26 + i;
+    R('B' + (r - 1) + ':H' + (r - 1)).setBorder(null, null, true, null, null, null, DASH.line, SpreadsheetApp.BorderStyle.SOLID);
+    R('B' + r + ':F' + r).merge().setFormula(i === 0 ? '=IF(calc!M1="","ยังไม่มีข้อความที่บอทตอบไม่ได้ในช่วงนี้",calc!M1)' : '=IF(calc!M' + (i + 1) + '="","",calc!M' + (i + 1) + ')');
+    R('H' + r).setFormula('=IF(calc!N' + (i + 1) + '="","",calc!N' + (i + 1) + ')').setHorizontalAlignment('right').setFontWeight('bold').setFontColor(DASH.navy);
+  }
+  // เมนูยอดนิยม: ตาราง + แท่งในเซลล์ (SPARKLINE) — กราฟแท่งแนวนอนของ Sheets ตั้งสี/ป้ายค่าจากโค้ดไม่ได้
+  R('J25').setValue('เมนู').setFontSize(9).setFontWeight('bold').setFontColor(DASH.muted);
+  R('N25').setValue('ครั้ง').setFontSize(9).setFontWeight('bold').setFontColor(DASH.muted).setHorizontalAlignment('right');
+  for (let i = 0; i < 8; i++) {
+    const r = 26 + i, c = i + 2; // calc!J2:K9 = 8 อันดับ
+    R('J' + (r - 1) + ':N' + (r - 1)).setBorder(null, null, true, null, null, null, DASH.line, SpreadsheetApp.BorderStyle.SOLID);
+    R('J' + r).setFormula(i === 0 ? '=IF(calc!J2="","ยังไม่มีการใช้เมนูในช่วงนี้",calc!J2)' : '=IF(calc!J' + c + '="","",calc!J' + c + ')');
+    R('K' + r + ':M' + r).merge().setFormula('=IF(N(calc!K' + c + ')=0,"",SPARKLINE(calc!K' + c + ',{"charttype","bar";"max",MAX(calc!$K$2:$K$9);"color1","' + DASH.navy + '"}))');
+    R('N' + r).setFormula('=IF(calc!K' + c + '="","",calc!K' + c + ')').setHorizontalAlignment('right').setFontWeight('bold').setFontColor(DASH.navy);
+  }
+  R('B37:N37').merge().setValue('ดูคำถาม FAQ ยอดนิยม และข้อความที่บอทตอบไม่ได้ทั้งหมด ได้ในแท็บ "รายละเอียด"').setFontSize(9).setFontColor(DASH.muted);
+
+  // แผงขวา: ตัวกรอง + ภาพรวมตอนนี้
+  card('P5:R36', DASH.panel);
+  const dv = list => SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
+  const pick = (labelA1, a1, label, list, value) => {
+    R(labelA1).merge().setValue(label).setFontSize(9).setFontWeight('bold').setFontColor(DASH.muted).setVerticalAlignment('bottom');
+    R(a1).merge().setValue(value).setDataValidation(dv(list)).setBackground(DASH.card).setFontSize(11).setFontWeight('bold').setFontColor(DASH.navy)
+      .setBorder(true, true, true, true, null, null, '#B9C3D8', SpreadsheetApp.BorderStyle.SOLID);
   };
-  chart('asLineChart', ss.getSheetByName('รายวัน').getRange(1, 1, 31, 3), 1, 4, 'ผู้ใช้และข้อความรายวัน (30 วัน)', 640, 300, {});
-  chart('asBarChart', ss.getSheetByName('เมนูที่ใช้').getRange(1, 1, 16, 2), 17, 4, 'เมนู/หัวข้อที่ใช้มากที่สุด (30 วัน)', 640, 380, { legend: { position: 'none' } });
-  chart('asPieChart', ss.getSheetByName('กลุ่มผู้ใช้').getRange(1, 1, 5, 2), 19, 1, 'กลุ่มผู้ใช้ (30 วัน)', 380, 260, {});
-  sum.setColumnWidth(1, 260); sum.setColumnWidth(2, 220);
-  PropertiesService.getScriptProperties().setProperty('DASHBOARD_CHARTS', ss.getId());
+  pick('P5:R5', 'P6:R6', 'ช่วงเวลา', DASH_PERIODS.map(p => p[0]), '30 วันล่าสุด');
+  pick('P8:R8', 'P9:R9', 'กลุ่มผู้ใช้', [DASH_ALL].concat(DASH_GROUPS.map(g => GROUP_TH[g])), DASH_ALL);
+  R('P11:R11').merge().setValue('ภาพรวมตอนนี้').setFontSize(10).setFontWeight('bold').setFontColor(DASH.navy);
+  ['เพื่อนใน LINE OA', 'บล็อกสะสม', 'นักศึกษายืนยันแล้ว', 'ศิษย์เก่ายืนยันแล้ว', 'ศิษย์เก่ารออนุมัติ'].forEach((t, i) => {
+    const r = DASH_CELL.snapRow + i;
+    R('P' + r + ':Q' + r).merge().setValue(t).setFontColor(DASH.text);
+    sh.getRange(r, DASH_CELL.snapCol).setHorizontalAlignment('right').setFontWeight('bold').setFontColor(DASH.navy).setNumberFormat('#,##0');
+  });
+  R('P18:R22').merge().setValue('ไม่มีชื่อ เบอร์ หรืออีเมลของผู้ใช้ · ข้อความถูกปิดตัวเลขและอีเมลอัตโนมัติ · ไม่นับการใช้งานของแอดมิน\n\nเปลี่ยนตัวกรองได้เฉพาะคนที่มีสิทธิ์แก้ไขไฟล์นี้')
+    .setFontSize(9).setFontColor(DASH.muted).setVerticalAlignment('top').setWrapStrategy(SpreadsheetApp.WrapStrategy.WRAP);
+
+  // กราฟ (พื้นขาวกลืนกับการ์ด)
+  const calc = sh.getParent().getSheetByName('calc');
+  // หมายเหตุ: อย่าใส่ option chartArea — Sheets จะวาดกราฟไม่ขึ้นเลย
+  const base = chartBase_;
+  sh.insertChart(base(sh.newChart().asColumnChart().addRange(calc.getRange('D1:E32')).setPosition(10, 2, 4, 0), 500, 250)
+    .setOption('colors', [DASH.navy]).setOption('bar', { groupWidth: '62%' })
+    .setOption('vAxis', { minValue: 0, format: '#,##0', gridlines: { color: DASH.grid }, baselineColor: DASH.line, textStyle: { color: DASH.muted, fontSize: 10 } })
+    .setOption('hAxis', { textStyle: { color: DASH.muted, fontSize: 10 } }).build());
+  sh.insertChart(base(sh.newChart().asPieChart().addRange(calc.getRange('G1:H5')).setPosition(10, 10, 4, 0), 370, 250)
+    .setOption('pieHole', 0.55).setOption('colors', [DASH.navy, '#946C12', '#5B6B8C', '#1A3FA8'])
+    .setOption('pieSliceText', 'value').setOption('pieSliceTextStyle', { color: '#FFFFFF', fontSize: 11 }).setOption('pieSliceBorderColor', DASH.card)
+    .setOption('legend', { position: 'right', alignment: 'center', textStyle: { color: DASH.text, fontSize: 10 } }).build());
+  // กันแก้สูตรพลาด (แค่เตือน) — ช่องตัวกรองแก้ได้ปกติ
+  try { sh.protect().setDescription('Dashboard สร้างอัตโนมัติ').setWarningOnly(true).setUnprotectedRanges([R(DASH_CELL.period + ':R6'), R(DASH_CELL.group + ':R9')]); } catch (err) { /* ignore */ }
+  chartBorders_(sh);
+}
+
+function chartBase_(b, w, h) {
+  return b.setNumHeaders(1).setOption('width', w).setOption('height', h).setOption('backgroundColor', DASH.card)
+    .setOption('titleTextStyle', { color: DASH.navy }).setOption('legend', { position: 'none' });
+}
+
+
+const rgb_ = hex => ({ red: parseInt(hex.slice(1, 3), 16) / 255, green: parseInt(hex.slice(3, 5), 16) / 255, blue: parseInt(hex.slice(5, 7), 16) / 255 });
+
+// เรียก Sheets API ตรง ๆ (ใช้ token ของสคริปต์) — ต้องเปิด "บริการ → Google Sheets API" ในโปรเจกต์ = เปิด API ให้โปรเจกต์
+function sheetsBatch_(id, requests) {
+  const res = UrlFetchApp.fetch('https://sheets.googleapis.com/v4/spreadsheets/' + id + ':batchUpdate', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    payload: JSON.stringify({ requests: requests }),
+  });
+  if (res.getResponseCode() >= 300) throw new Error('Sheets API ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+}
+
+
+// Sheets ใส่ขอบเทาให้กราฟที่ Apps Script สร้าง และ setOption เปลี่ยนไม่ได้ → ทำขอบเป็นสีการ์ดผ่าน Sheets API
+// (ถ้าไม่ได้เปิดบริการ Google Sheets API ก็แค่มีขอบเทา)
+function chartBorders_(sh) {
+  if (typeof Sheets === 'undefined') return false;
+  try {
+    SpreadsheetApp.flush();
+    const requests = sh.getCharts().map(c => ({ updateEmbeddedObjectBorder: { objectId: c.getChartId(), border: { colorStyle: { rgbColor: rgb_(DASH.card) } }, fields: 'colorStyle' } }));
+    if (requests.length) sheetsBatch_(sh.getParent().getId(), requests);
+    return requests.length > 0;
+  } catch (err) {
+    log_('dashboard_border', '', String(err).slice(0, 200));
+    return false;
+  }
+}
+
+function buildDashDetail_(sh) {
+  [320, 70, 24, 380, 70, 80].forEach((w, i) => sh.setColumnWidth(i + 1, w));
+  sh.setHiddenGridlines(true);
+  sh.getRange(1, 1, 200, 6).setFontFamily(DASH.font).setFontSize(10).setFontColor(DASH.text).setVerticalAlignment('middle');
+  sh.getRange('A1').setFormula('="รายละเอียด · "&calc!$B$9&"  (เปลี่ยนตัวกรองที่แท็บ Dashboard)"');
+  sh.getRange('A1').setFontSize(14).setFontWeight('bold').setFontColor(DASH.navy);
+  sh.getRange('A3').setValue('คำถามใน FAQ ที่ถูกถาม').setFontWeight('bold').setFontColor(DASH.navy);
+  sh.getRange('D3').setValue('ข้อความที่บอทตอบไม่ได้ (ใช้เพิ่มคำถามใน FAQ)').setFontWeight('bold').setFontColor(DASH.navy);
+  sh.getRange('A4').setFormula('=IFERROR(QUERY(d_actions!$A:$E,"select D, sum(E) where C = \'FAQ\' and A >= "&calc!$B$8&calc!$B$7&" group by D order by sum(E) desc label D \'คำถาม\', sum(E) \'ครั้ง\'",1),"ยังไม่มีข้อมูลในช่วงนี้")');
+  sh.getRange('D4').setFormula('=IFERROR(QUERY(d_unans!$A:$D,"select C, sum(D), max(A) where A >= "&calc!$B$8&calc!$B$7&" group by C order by sum(D) desc label C \'ข้อความ\', sum(D) \'ครั้ง\', max(A) \'ล่าสุด\' format max(A) \'d/m\'",1),"ยังไม่มีข้อมูลในช่วงนี้")');
+  sh.getRange('A4:B4').setBackground(DASH.panel).setFontWeight('bold').setFontColor(DASH.muted);
+  sh.getRange('D4:F4').setBackground(DASH.panel).setFontWeight('bold').setFontColor(DASH.muted);
+  sh.setFrozenRows(4);
 }
 
 function enableDashboardTrigger_() {

@@ -17,11 +17,18 @@ let fileSeq = 0;
 
 // แถว Announcements แบบเดิม [วันที่, หัวข้อ, รายละเอียด, ลิงก์, รูป, แสดง, ...] → แทรกช่องติ๊กผู้รับ 2 ช่องก่อน "แสดง"
 const A = r => { const o = r.slice(); o.splice(5, 0, '', ''); return o; };
+// methods the code calls only for looks (fonts, borders, widths…) → chainable no-ops
+const loose = obj => { const p = new Proxy(obj, { get: (t, k) => (k in t || typeof k !== 'string' || k[0] === '_' || ['toJSON', 'then', 'inspect'].includes(k)) ? t[k] : () => p }); return p; };
+const a1 = s => { const m = String(s).replace(/^.*!/, '').match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/); const col = c => c.split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0); if (!m) return [1, 1, 1, 1]; const r = +m[2], c = col(m[1]); return [r, c, m[4] ? +m[4] - r + 1 : 1, m[3] ? col(m[3]) - c + 1 : 1]; };
 function makeSheet(name, book) {
   const data = [];
   const width = () => Math.max(0, ...data.map(r => r.length));
   const pad = () => data.map(r => { const o = r.slice(); while (o.length < width()) o.push(''); return o; });
-  const range = (row, col, nr, nc) => ({
+  const range = (row, col, nr, nc) => loose({
+    setFormula(f) { // like Sheets: a formula naming a tab that does not exist yet stays #REF!
+      String(f).replace(/([A-Za-z_][A-Za-z0-9_]*)!/g, (m, n) => { if (book && !book.getSheetByName(n)) (book._refErr = book._refErr || []).push(name + ': ' + n); return m; });
+      return this.setValues([[f]]);
+    }, setFormulas(f) { return this.setValues(f); },
     setValues(v) { v.forEach((r, i) => r.forEach((c, j) => { while (data.length < row + i) data.push([]); data[row - 1 + i][col - 1 + j] = cell(c); })); return this; },
     getValues() { const p = pad(); return Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((p[row - 1 + i] || [])[col - 1 + j] ?? ''))); },
     setFontWeight() { return this; }, setBackground() { return this; }, setFontColor() { return this; },
@@ -29,7 +36,7 @@ function makeSheet(name, book) {
     setValue(v) { return this.setValues([[v]]); }, getDisplayValue() { return String(this.getValues()[0][0] ?? ''); },
     setNote(n) { (book && (book._notes = book._notes || {}))[name + '!' + row + ':' + col] = n; return this; },
   });
-  return {
+  return loose({
     _data: data, getName: () => name, getParent: () => book,
     setName(n) { if (book) { delete book._sheets[name]; book._sheets[n] = this; } name = n; return this; },
     copyTo(target) { const c = target.insertSheet('Copy of ' + name); data.forEach(r => c._data.push(r.slice())); return c; },
@@ -37,23 +44,28 @@ function makeSheet(name, book) {
     insertColumnsBefore(c, n) { data.forEach(r => { while (r.length < c - 1) r.push(''); r.splice(c - 1, 0, ...Array(n).fill('')); }); },
     deleteColumn(c) { data.forEach(r => { if (r.length >= c) r.splice(c - 1, 1); }); },
     getDataRange: () => { reads.n++; return { getValues: () => pad().map(r => r.slice()) }; },
-    getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
+    getRange: (a, b, c, d) => { const r = typeof a === 'string' ? range(...a1(a)) : range(a, b, c || 1, d || 1); if (typeof a === 'string') r._a1 = a; return r; },
+    getMaxRows: () => 1000, getMaxColumns: () => 26, _hidden: false, hideSheet() { this._hidden = true; return this; },
     appendRow(r) { data.push(r.map(cell)); },
     getLastRow: () => data.length, getLastColumn: () => width(),
     setFrozenRows() {}, setColumnWidth() {}, deleteRows(s, n) { data.splice(s - 1, n); },
     clearContents() { data.length = 0; return this; },
+    protect() { const pr = { _unprot: [], setDescription() { return pr; }, setWarningOnly(w) { pr._warn = w; return pr; }, setUnprotectedRanges(r) { pr._unprot = r.map(x => x._a1); return pr; } }; this._protection = pr; return pr; },
     _charts: [], getCharts() { return this._charts.slice(); }, removeChart(c) { this._charts.splice(this._charts.indexOf(c), 1); }, insertChart(c) { this._charts.push(c); },
     newChart() { const o = {}; const b = new Proxy({}, { get: (t, k) => k === 'build' ? () => o : (...a) => { if (k === 'setOption') o[a[0]] = a[1]; else o[k] = a; return b; } }); return b; },
-  };
+  });
 }
 function makeBook(id, map) {
-  const book = {
+  const book = loose({
     _sheets: map, _name: '', getId: () => id, rename(n) { book._name = n; }, getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id + '/edit',
     getSheetByName: n => map[n] || null,
     insertSheet: n => (map[n] = makeSheet(n, book)),
     getSheets: () => Object.values(map),
-    deleteSheet(sh) { delete map[sh.getName()]; },
-  };
+    deleteSheet(sh) { // like Sheets: the last visible tab cannot be deleted
+      if (!Object.values(map).some(x => x !== sh && !x._hidden)) throw new Error('Cannot remove all visible sheets');
+      delete map[sh.getName()];
+    },
+  });
   return book;
 }
 const sheets = {};
@@ -69,7 +81,9 @@ const ctx = {
   SpreadsheetApp: {
     openById: id => { if (!books[id]) throw new Error('no spreadsheet ' + id); return books[id]; }, getActiveSpreadsheet: () => spreadsheet,
     create: name => { const id = 'SHEET' + (Object.keys(books).length + 1); const b = makeBook(id, {}); b._name = name; b.insertSheet('Sheet1'); return (books[id] = b); },
-    newDataValidation: () => ({ requireValueInList() { return this; }, build() { return {}; } }),
+    newDataValidation: () => loose({ requireValueInList() { return this; }, build() { return {}; } }),
+    BorderStyle: { SOLID: 'SOLID' }, WrapStrategy: { CLIP: 'CLIP', WRAP: 'WRAP' },
+    flush() {},
     getUi: () => { throw new Error('no ui'); },
   },
   DriveApp: {
@@ -81,6 +95,10 @@ const ctx = {
   MailApp: { sendEmail: o => sent.mails.push(o), getRemainingDailyQuota: () => 100 },
   UrlFetchApp: {
     fetch(url, opts) {
+      if (url.includes('sheets.googleapis.com')) {
+        (sent.sheetsApi = sent.sheetsApi || []).push({ url, auth: opts.headers.Authorization, body: JSON.parse(opts.payload) });
+        return { getResponseCode: () => sent.sheetsApiFail ? 403 : 200, getContentText: () => sent.sheetsApiFail ? '{"error":"disabled"}' : '{}' };
+      }
       if (url.includes('oauth2/v2.1/verify')) {
         reads.verify++;
         if (opts.payload.id_token === 'jwt-exp') return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ ...verifyAs, exp: Math.floor(Date.now() / 1000) + 3600 }) };
@@ -119,6 +137,8 @@ const ctx = {
     DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
     computeDigest: (alg, s) => Array.from(crypto.createHash('sha256').update(s, 'utf8').digest()).map(b => (b > 127 ? b - 256 : b)),
     getUuid: () => crypto.randomUUID(),
+    sleep() {},
+    parseDate: (s, tz, p) => new Date(s + 'T00:00:00+07:00'),
     formatDate: (d, tz, p) => {
       const t = new Date(d.getTime() + 7 * 3600e3).toISOString();
       return p.replace('yyyy', t.slice(0, 4)).replace('MM', t.slice(5, 7)).replace('dd', t.slice(8, 10)).replace('HH', t.slice(11, 13)).replace('mm', t.slice(14, 16)).replace('ss', t.slice(17, 19)).replace('d MMM', t.slice(8, 10) + ' ' + t.slice(5, 7));
@@ -128,7 +148,7 @@ const ctx = {
     newBlob: (bytes, type, name) => ({ getBytes: () => bytes, getContentType: () => type, getName: () => name }),
   },
   ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType() { return { body: JSON.parse(s) }; } }) },
-  ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }) },
+  ScriptApp: { getService: () => ({ getUrl: () => 'https://script.google.com/macros/s/TEST/exec' }), getOAuthToken: () => 'GTOKEN' },
   Logger: { log() {} },
 };
 vm.createContext(ctx);
@@ -768,16 +788,58 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ctx.ScriptApp.newTrigger = fn => ({ timeBased: () => ({ everyHours: h => ({ create: () => { const x = { getHandlerFunction: () => fn, h }; trig.push(x); return x; } }) }) });
   ctx.openDashboard();
   const D = books[props.DASHBOARD_ID];
-  ok(D && ['สรุป', 'รายวัน', 'เมนูที่ใช้', 'คำถามยอดนิยม', 'คำถามที่ตอบไม่ได้', 'กลุ่มผู้ใช้'].every(n => D.getSheetByName(n)) && !D.getSheetByName('Sheet1'), 'dashboard tabs created');
+  const tabs = ['Dashboard', 'รายละเอียด', 'd_daily', 'd_actions', 'd_unans', 'd_users', 'calc'];
+  ok(D && tabs.every(n => D.getSheetByName(n)) && !D.getSheetByName('Sheet1') && !D.getSheetByName('สรุป'), 'dashboard tabs created');
+  ok(['d_daily', 'd_actions', 'd_unans', 'd_users', 'calc'].every(n => D._sheets[n]._hidden) && !D._sheets.Dashboard._hidden, 'data tabs hidden, Dashboard visible');
   ok(!sheets.Events._data.some(r => r[1] === 'oldoldoldold'), 'events older than 1 year purged');
   const dash = JSON.stringify(Object.values(D._sheets).map(x => x._data));
   ok(!/U_alice|U_alum|U_auto|U_admin|สมชาย|สมศรี|somsri|somchai|0891112222|081-234-5678/.test(dash), 'dashboard has no personal data');
-  ok(D._sheets['รายวัน']._data.length === 31 && D._sheets['เมนูที่ใช้']._data.length === 16, 'fixed-size chart ranges');
-  ok(D._sheets['สรุป']._data.some(r => r[0] === 'เพื่อนใน LINE OA ทั้งหมด (เมื่อวาน)' && r[1] === 120) && D._sheets['สรุป']._data.some(r => r[0] === 'ศิษย์เก่าที่ยืนยันแล้ว' && r[1] === 2), 'KPIs: friends + alumni');
-  ok(D._sheets['คำถามที่ตอบไม่ได้']._data.some(r => /\[ตัวเลข\]/.test(r[0])), 'unanswered questions listed (masked)');
-  ok(D._sheets['สรุป']._charts.length === 3 && trig.filter(x => x.getHandlerFunction() === 'refreshDashboard' && x.h === 1).length === 1, '3 charts + hourly trigger');
+  ok(!D._sheets.d_daily._data.some(r => r.length > 7) && !/[0-9a-f]{12}/.test(JSON.stringify(D._sheets.d_daily._data)), 'no user hash in data tabs');
+  const du = D._sheets.d_users._data;
+  const usersOf = (d, g) => (du.find(r => r[0] === d && r[1] === g) || [])[2];
+  ok(usersOf(30, 'ทุกกลุ่ม') > 0 && usersOf(30, 'ทุกกลุ่ม') >= usersOf(30, 'นักศึกษาปัจจุบัน') && usersOf(365, 'ทุกกลุ่ม') >= usersOf(7, 'ทุกกลุ่ม') && du.length === 1 + 4 * 5, 'distinct users per period × group');
+  ok(D._sheets.d_daily._data.length > 1 && D._sheets.d_daily._data.slice(1).every(r => r[0] instanceof Date), 'real dates (filters compare dates)');
+  ok(D._sheets.d_unans._data.some(r => /\[ตัวเลข\]/.test(r[2])), 'unanswered questions listed (masked)');
+  ok(D._sheets.d_actions._data.some(r => r[2] === 'FAQ') && D._sheets.d_actions._data.some(r => r[2] === 'เมนู' && r[3] === 'คำถาม (FAQ)'), 'menu topics + FAQ questions');
+  const DB = D._sheets.Dashboard._data;
+  ok(DB[11][17] === 120 && DB[14][17] === 2 && /^อัปเดต \d+ \S+ 25\d\d \d\d:\d\d น\.$/.test(DB[1][15]), 'snapshot (friends 120, alumni 2) + Thai update time');
+  ok(D._sheets.calc._data[0][1] instanceof Date && /SWITCH\(B2/.test(D._sheets.calc._data[2][1]), 'calc: data date + period formula');
+  ok(/d_users!/.test(DB[5][1]) && /SUMIFS\(d_daily!/.test(DB[5][5]) && DB[5][15] === '30 วันล่าสุด' && DB[8][15] === 'ทุกกลุ่ม', 'KPI formulas + default filters');
+  ok(!D._refErr, 'every formula names a tab that already exists (no #REF!)');
+  ok(D._sheets.Dashboard._charts.every(c => !('chartArea' in c) && c.setNumHeaders && c.setNumHeaders[0] === 1), 'charts: header row set, no chartArea option (Sheets draws nothing with it)');
+  ok(D._sheets.Dashboard._charts.length === 2 && trig.filter(x => x.getHandlerFunction() === 'refreshDashboard' && x.h === 1).length === 1, '2 charts (usage, groups) + hourly trigger');
+  ok(D._sheets.Dashboard._protection && D._sheets.Dashboard._protection._warn === true && D._sheets.Dashboard._protection._unprot.join() === 'P6:R6,P9:R9', 'dashboard protection: warning only, filter cells left free (no warning when picking a filter)');
+  ok(/calc!J2/.test(DB[25][9]) && /SPARKLINE\(calc!K2,.*"max",MAX\(calc!\$K\$2:\$K\$9\).*#0A1F5C/i.test(DB[25][10]) && /calc!K2/.test(DB[25][13]) && /calc!J9/.test(DB[32][9]) && /SPARKLINE\(calc!K9/.test(DB[32][10]), 'top menus: 8 rows of name + navy in-cell bar + count');
+  D._sheets.Dashboard._data[5][15] = '7 วันล่าสุด'; // staff picked a filter
   ctx.openDashboard();
-  ok(D._sheets['สรุป']._charts.length === 3 && trig.length === 1 && Object.keys(books).length === 3, 'refresh is idempotent');
+  ok(D._sheets.Dashboard._charts.length === 2 && trig.length === 1 && Object.keys(books).length === 3 && D._sheets.Dashboard._data[5][15] === '7 วันล่าสุด', 'refresh is idempotent + keeps the chosen filter');
+  // ขอบกราฟสีการ์ดผ่าน Sheets API (เมื่อเปิดบริการไว้)
+  let cid = 100; sent.sheetsApi = [];
+  const dashSh = D._sheets.Dashboard;
+  dashSh.getParent = () => D;
+  dashSh._charts.forEach(c => { c.getChartId = () => ++cid; });
+  ctx.Sheets = {};
+  ok(ctx.chartBorders_(dashSh) === true && sent.sheetsApi.length === 1 && sent.sheetsApi[0].url === 'https://sheets.googleapis.com/v4/spreadsheets/' + D.getId() + ':batchUpdate' && sent.sheetsApi[0].auth === 'Bearer GTOKEN' &&
+    sent.sheetsApi[0].body.requests.length === 2 && sent.sheetsApi[0].body.requests.every(r => r.updateEmbeddedObjectBorder.fields === 'colorStyle' && r.updateEmbeddedObjectBorder.objectId > 100), 'chart borders: one Sheets API call (REST, script token), a request per chart');
+  sent.sheetsApiFail = true;
+  ok(ctx.chartBorders_(dashSh) === false, 'Sheets API errors (e.g. 403) are logged, not thrown');
+  delete sent.sheetsApiFail; delete ctx.Sheets; sent.sheetsApi = [];
+  ok(ctx.chartBorders_(dashSh) === false && sent.sheetsApi.length === 0, 'no Sheets service → skipped, no API call');
+  const chartsBefore = D._sheets.Dashboard._charts.slice();
+  const builtKey = props.DASHBOARD_LAYOUT;
+  cache.dash_busy = '1'; props.DASHBOARD_LAYOUT = '';
+  ok(/DASH|SHEET/.test(ctx.refreshDashboard()) && D._sheets.Dashboard._charts[0] === chartsBefore[0], 'a refresh already running → the second one skips');
+  delete cache.dash_busy;
+  // Sheets timeout ตอนสร้างแท็บ Dashboard ในรอบแรก → ลองใหม่เองแล้วได้ครบ
+  const realInsert = D.insertSheet; let failed = 0;
+  D.insertSheet = n => { if (n === 'Dashboard' && !failed++) throw new Error('Service Spreadsheets timed out'); return realInsert(n); };
+  props.DASHBOARD_LAYOUT = ''; ctx.refreshDashboard();
+  D.insertSheet = realInsert;
+  ok(failed === 2 && D._sheets.Dashboard._charts.length === 2 && !D._sheets._building && builtKey && props.DASHBOARD_LAYOUT === builtKey, 'a Sheets timeout while rebuilding → retried once, full layout built');
+  props.DASHBOARD_LAYOUT = '';
+  D.insertSheet('สรุป'); D.insertSheet('คำถามยอดนิยม');
+  ctx.refreshDashboard();
+  ok(!D.getSheetByName('สรุป') && !D.getSheetByName('คำถามยอดนิยม') && tabs.every(n => D.getSheetByName(n)) && D._sheets.Dashboard._charts.length === 2, 'old dashboard tabs replaced by the new layout');
   // --- upgrade on an existing install ---
   for (let i = sheets.Config._data.length - 1; i >= 0; i--) if (sheets.Config._data[i][0] === 'ADMIN_LINE_IDS') sheets.Config._data.splice(i, 1);
   sheets.Config._data.filter(r => r[0] === 'CONSENT_TEXT').forEach(r => { r[1] = ctx.LEGACY_CONSENT_FOR_TEST; });
