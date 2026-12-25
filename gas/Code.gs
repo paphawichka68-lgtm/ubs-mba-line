@@ -21,7 +21,7 @@ const STATUS_ALUMNI = 'ศิษย์เก่า';
 const STATUS_PENDING = 'รออนุมัติ (ศิษย์เก่า)';
 const STATUS_REJECTED = 'ไม่อนุมัติ';
 const STATUSES = [STATUS_OK, STATUS_ALUMNI, STATUS_PENDING, STATUS_REJECTED, STATUS_REVOKED];
-// กลุ่มผู้รับประกาศ (คอลัมน์ "ส่งถึง" ในแท็บ Announcements)
+// กลุ่มผู้รับประกาศ (ช่องติ๊ก "ส่งนักศึกษาปัจจุบัน" / "ส่งศิษย์เก่า" ในแท็บ Announcements)
 const AUDIENCE = { students: 'นักศึกษาปัจจุบัน', alumni: 'ศิษย์เก่า', all: 'ทุกคน' };
 const EVENT_KEEP_DAYS = 365; // เก็บประวัติการใช้งานแชท (Events) ไม่เกิน 1 ปี
 const ADMIN_DRAFT_TTL = 1800;
@@ -44,7 +44,9 @@ const TABLES = {
     ['link', 'ลิงก์ (ถ้ามี)'], ['show', 'แสดง'], ['order', 'ลำดับ']],
   Programs: [['name', 'หลักสูตร/แผน'], ['code', 'ชื่อบนบัตร'], ['schedule_url', 'ลิงก์ตารางเรียน (Drive/Canva)'], ['schedule_image', 'ลิงก์รูปตารางเรียน (ไม่บังคับ)'],
     ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
-  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)'], ['audience', 'ส่งถึง']],
+  Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'],
+    ['aud_students', 'ส่งนักศึกษาปัจจุบัน'], ['aud_alumni', 'ส่งศิษย์เก่า'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)']],
+  Admins: [['requested_at', 'วันที่ขอ'], ['line_name', 'ชื่อ LINE'], ['code', 'รหัสยืนยัน'], ['allow', 'อนุญาต'], ['note', 'สถานะ']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
   Settings: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
@@ -72,8 +74,9 @@ const CONFIG_DEFAULTS = [
   ['OFFICE_EMAIL', '', 'อีเมลสำนักงาน'],
   ['OFFICE_MAP_URL', '', 'ลิงก์ Google Maps'],
   ['MAIL_SENDER_NAME', 'UBS MBA', 'ชื่อผู้ส่งอีเมลรหัสยืนยัน'],
-  ['AUTO_ANNOUNCE_TO', 'ทุกคน', 'ติ๊ก "แสดง" ในแท็บ Announcements แล้วส่งเข้า LINE อัตโนมัติถึง: ทุกคน / นักศึกษา (เฉพาะที่ยืนยันแล้ว) / ปิด — ถ้าแถวไหนเลือกคอลัมน์ "ส่งถึง" ไว้ จะส่งตามนั้นแทน'],
-  ['ADMIN_LINE_IDS', '', 'ผู้ดูแลที่สั่งงานผ่าน LINE ได้ (ส่งประกาศ/อนุมัติศิษย์เก่า/ดูสถิติ) — เพิ่มจากเมนู 👤 เพิ่มผู้ดูแล LINE'],
+  ['AUTO_ANNOUNCE_TO', 'ทุกคน', 'ติ๊ก "แสดง" ในแท็บ Announcements แล้วส่งเข้า LINE อัตโนมัติถึง: ทุกคน / นักศึกษา (เฉพาะที่ยืนยันแล้ว) / ปิด — ถ้าแถวไหนติ๊ก "ส่งนักศึกษาปัจจุบัน" / "ส่งศิษย์เก่า" ไว้ จะส่งตามนั้นแทน'],
+  ['ADMIN_LINE_IDS', '', 'ผู้ดูแลที่สั่งงานผ่าน LINE ได้ (ส่งประกาศ/อนุมัติศิษย์เก่า/ดูสถิติ) — เจ้าหน้าที่ติ๊ก "อนุญาต" ในแท็บ Admins ของไฟล์เนื้อหา หรือเมนู 👤 เพิ่มผู้ดูแล LINE'],
+  ['ALUMNI_APPROVAL', 'อัตโนมัติ', 'ศิษย์เก่ากรอกฟอร์มแล้ว: อัตโนมัติ (ยืนยันทันที ไม่ต้องรอแอดมิน) / แอดมินอนุมัติ (ส่งปุ่มอนุมัติให้ผู้ดูแลใน LINE) — คนที่เจ้าหน้าที่เปลี่ยนสถานะเป็น "ไม่อนุมัติ" ถ้าส่งใหม่ต้องรอแอดมินอนุมัติเสมอ'],
   ['FALLBACK_REPLY', 'TRUE', 'TRUE = ตอบอัตโนมัติเมื่อไม่พบคำตอบ (ไม่เกิน 1 ครั้ง/6 ชม./คน)'],
   ['CONSENT_TEXT', 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาและศิษย์เก่าหลักสูตร MBA ผ่าน LINE Official Account และยินยอมให้บันทึกประวัติการใช้งานแชท (ข้อความที่พิมพ์และเมนูที่กด) แบบไม่ระบุตัวตน เพื่อปรับปรุงบริการ โดยเก็บไว้ไม่เกิน 1 ปี', 'ข้อความขอความยินยอม (PDPA) บนหน้ายืนยันตัวตน'],
 ];
@@ -81,10 +84,11 @@ const CONFIG_DEFAULTS = [
 const LEGACY_CONSENT = 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น';
 
 // ไฟล์เนื้อหา (แชร์ให้เจ้าหน้าที่): แท็บเหล่านี้ + ค่าในแท็บ Settings ที่อยู่ใน CONTENT_KEYS เท่านั้น
+// Admins = คนที่พิมพ์ "แอดมิน" ในแชท — เจ้าหน้าที่ติ๊ก "อนุญาต" เพื่อเปิดสิทธิ์ผู้ดูแล LINE (เก็บ LINE userId ไว้ใน Script properties ไม่ใช่ในชีต)
 // ค่าที่กระทบความปลอดภัย (โดเมนอีเมล, รูปแบบรหัส, ข้อความยินยอม, ผู้รับประกาศ ฯลฯ) อ่านจาก Config ของไฟล์หลักเสมอ
-const CONTENT_TABLES = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'];
+const CONTENT_TABLES = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings', 'Admins'];
 const CONTENT_KEYS = ['OFFICE_NAME', 'OFFICE_PLACE', 'OFFICE_HOURS', 'OFFICE_PHONE', 'OFFICE_EMAIL', 'OFFICE_MAP_URL',
-  'SCHEDULE_URL', 'SCHEDULE_IMAGE_URL', 'DOCUMENTS_URL', 'NEWS_URL'];
+  'SCHEDULE_URL', 'SCHEDULE_IMAGE_URL', 'DOCUMENTS_URL', 'NEWS_URL', 'ALUMNI_APPROVAL'];
 
 const FAQ_SEED = [
   ['การใช้งาน LINE', 'ยืนยันตัวตนนักศึกษาทำอย่างไร', 'กดเมนู "บัตรประจำตัวนักศึกษา" → กรอกชื่อ รหัสนักศึกษา และอีเมล @ubu.ac.th → แนบรูปถ่าย → กรอกรหัส 6 หลักที่ส่งไปทางอีเมล เมื่อสำเร็จระบบจะส่งบัตรนักศึกษาเข้าแชทนี้ทันที', 'ยืนยันตัวตน,วิธียืนยัน,ทำบัตร,บัตรนักศึกษาทำยังไง', '', true, 1],
@@ -930,7 +934,18 @@ function sheetOf_(name) {
 }
 
 // หัวคอลัมน์ชื่อเดิมที่ยังอ่านได้ (ชีตที่สร้างก่อนเปลี่ยนชื่อหัวคอลัมน์)
-const LABEL_ALIASES = { Programs: { 'ลิงก์ตารางเรียน (Canva)': 'schedule_url', 'ลิงก์ตารางเรียน (Drive)': 'schedule_url' } };
+const LABEL_ALIASES = {
+  Programs: { 'ลิงก์ตารางเรียน (Canva)': 'schedule_url', 'ลิงก์ตารางเรียน (Drive)': 'schedule_url' },
+  Announcements: { 'ส่งถึง': 'audience' }, // คอลัมน์เดิม (เลือกจากรายการ) ก่อนเปลี่ยนเป็นช่องติ๊ก
+};
+
+// คอลัมน์ของ key ในชีตจริง (ดูจากหัวคอลัมน์ — ชีตเก่าอาจเรียงคอลัมน์ต่างจาก TABLES)
+function colOf_(sh, table, key) {
+  const keyOf = labelMap_(table);
+  const head = sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0];
+  const i = head.findIndex(h => keyOf[String(h).trim()] === key);
+  return i >= 0 ? i + 1 : TABLES[table].findIndex(p => p[0] === key) + 1;
+}
 
 function labelMap_(name) {
   const m = Object.assign({}, LABEL_ALIASES[name] || {});
@@ -1003,6 +1018,7 @@ function setup() {
   const content = isSplit_() ? contentDb_() : ss;
   Object.keys(TABLES).forEach(name => {
     if (name === 'Settings' && !isSplit_()) return;
+    if (name === 'Admins') return; // ensureAdminsSheet_()
     const book = CONTENT_TABLES.indexOf(name) >= 0 ? content : ss;
     let sh = book.getSheetByName(name);
     const created = !sh;
@@ -1020,12 +1036,12 @@ function setup() {
   st.getRange('I:I').setNumberFormat('@');
   content.getSheetByName('Contacts').getRange('C:C').setNumberFormat('@'); // เบอร์โทร: เก็บเป็นข้อความ เลข 0 นำหน้าไม่หาย
   studentValidation_(st);
-  audienceValidation_(content.getSheetByName('Announcements'));
+  ensureAudienceCols_(content.getSheetByName('Announcements'));
   ['FAQ', 'Announcements', 'Contacts', 'Programs'].forEach(n => {
     const sh = content.getSheetByName(n);
-    const col = TABLES[n].findIndex(p => p[0] === 'show') + 1;
-    sh.getRange(2, col, 200, 1).insertCheckboxes();
+    sh.getRange(2, colOf_(sh, n, 'show'), 200, 1).insertCheckboxes();
   });
+  ensureAdminsSheet_();
   const first = ss.getSheets()[0];
   if (first && /^(Sheet1|ชีต1|แผ่น1)$/.test(first.getName()) && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
 
@@ -1193,14 +1209,14 @@ function sendAnnouncementForSelectedRow() {
   const sentBefore = str_(sh.getRange(rowIdx, sentCol).getDisplayValue());
   const aud = audienceOf_(row);
   if (aud) {
-    // แถวนี้เลือก "ส่งถึง" ไว้แล้ว → ยืนยันอย่างเดียว
+    // แถวนี้ติ๊กกลุ่มผู้รับไว้แล้ว → ยืนยันอย่างเดียว
     const n = aud === 'all' ? '' : ' (' + recipients_(aud).length + ' คน)';
     const ok = ui.alert('ส่งประกาศเข้า LINE', 'หัวข้อ: ' + str_(row.title) + (sentBefore ? '\n⚠️ ประกาศนี้เคยส่งแล้วเมื่อ ' + sentBefore : '') +
       '\n\nส่งถึง: ' + (aud === 'all' ? 'เพื่อนทุกคนของ OA' : AUDIENCE[aud] + n) + '\nกด ใช่ (Yes) เพื่อส่ง', ui.ButtonSet.YES_NO_CANCEL);
     if (ok !== ui.Button.YES) return;
     const who1 = deliverAnnouncement_(sh, row, sentCol, aud);
     if (!who1) return ui.alert('ยังไม่มีผู้รับที่ยืนยันตัวตนในกลุ่มนี้ — ยังไม่ได้ส่ง');
-    if (!truthy_(row.show)) sh.getRange(rowIdx, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(true);
+    if (!truthy_(row.show)) sh.getRange(rowIdx, colOf_(sh, 'Announcements', 'show')).setValue(true);
     return ui.alert('ส่งแล้ว ✅ ถึง' + who1);
   }
 
@@ -1214,7 +1230,7 @@ function sendAnnouncementForSelectedRow() {
   if (pick === ui.Button.CANCEL || pick === ui.Button.CLOSE) return;
   if (pick === ui.Button.NO && !students.length) return ui.alert('ยังไม่มีนักศึกษาที่ยืนยันตัวตน — ยังไม่ได้ส่ง');
   const who = deliverAnnouncement_(sh, row, sentCol, pick === ui.Button.YES ? 'all' : 'students');
-  if (!truthy_(row.show)) sh.getRange(rowIdx, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(true);
+  if (!truthy_(row.show)) sh.getRange(rowIdx, colOf_(sh, 'Announcements', 'show')).setValue(true);
   ui.alert('ส่งแล้ว ✅ ถึง' + who);
 }
 
@@ -1247,8 +1263,8 @@ function autoTarget_(cfg) {
 function onAnnouncementEdit(e) {
   const sh = e && e.range && e.range.getSheet();
   if (!sh || sh.getName() !== 'Announcements') return;
-  const showCol = TABLES.Announcements.findIndex(p => p[0] === 'show') + 1;
-  const titleCol = TABLES.Announcements.findIndex(p => p[0] === 'title') + 1;
+  const showCol = colOf_(sh, 'Announcements', 'show');
+  const titleCol = colOf_(sh, 'Announcements', 'title');
   const r0 = e.range.getRow(), c0 = e.range.getColumn();
   const r1 = r0 + e.range.getNumRows() - 1, c1 = c0 + e.range.getNumColumns() - 1;
   if (r1 < 2 || (showCol < c0 || showCol > c1) && (titleCol < c0 || titleCol > c1)) return;
@@ -1277,6 +1293,7 @@ function onAnnouncementEdit(e) {
 function onContentEdit(e) {
   bumpData_();
   onAnnouncementEdit(e);
+  onAdminsEdit_(e);
 }
 
 function installContentTrigger_() {
@@ -1340,7 +1357,7 @@ function syncNewsFolder_(cfg, allowPush) {
     const label = p => TABLES.Announcements.filter(x => x[0] === p)[0][1];
     const srcCol = ensureHeader_(sh, label('source'));
     const sentCol = ensureHeader_(sh, label('sent_at'));
-    const showCol = TABLES.Announcements.findIndex(p => p[0] === 'show') + 1;
+    const showCol = colOf_(sh, 'Announcements', 'show');
     const rows = readRows_('Announcements');
     const srcOf = r => (/^drive:([\w-]+)$/i.exec(str_(r.source)) || [])[1] || '';
     const known = {};
@@ -1365,7 +1382,7 @@ function syncNewsFolder_(cfg, allowPush) {
       if (srcOf(r) && !live[srcOf(r)] && truthy_(r.show)) { sh.getRange(r._row, showCol).setValue(false); res.hidden++; }
     });
     // แถวจาก Drive ที่ยังไม่มีรูป (ดึงมาก่อนมีฟีเจอร์นี้) → ใส่รูปจากไฟล์ให้
-    const imgCol = TABLES.Announcements.findIndex(p => p[0] === 'image') + 1;
+    const imgCol = colOf_(sh, 'Announcements', 'image');
     const byId = {};
     files.forEach(f => { byId[f.getId()] = f; });
     rows.forEach(r => {
@@ -1443,7 +1460,7 @@ function splitContentSheet() {
   try {
     MEMO_ = {};
     const a = db_();
-    const moved = ['FAQ', 'Announcements', 'Contacts', 'Programs'];
+    const moved = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Admins'];
     b = SpreadsheetApp.create('UBS MBA LINE – เนื้อหา (แชร์ให้เจ้าหน้าที่แก้ได้)');
     moved.forEach(n => { const src = a.getSheetByName(n); if (src) src.copyTo(b).setName(n); });
 
@@ -1492,9 +1509,14 @@ function viewerGroup_(ev, cfg) {
   return isAdmin_(uid, cfg) ? 'admin' : groupOf_(studentOf_(uid));
 }
 
-// "ส่งถึง" ของแถวประกาศ → students / alumni / all / '' (ไม่ได้เลือก = ใช้ AUTO_ANNOUNCE_TO)
+// ช่องติ๊กผู้รับของแถวประกาศ → students / alumni / all / '' (ไม่ติ๊กเลย = ใช้ AUTO_ANNOUNCE_TO)
 function audienceOf_(row) {
-  const v = str_(row && row.audience);
+  if (!row) return '';
+  const st = truthy_(row.aud_students), al = truthy_(row.aud_alumni);
+  if (st && al) return 'all';
+  if (st) return 'students';
+  if (al) return 'alumni';
+  const v = str_(row.audience); // คอลัมน์ "ส่งถึง" แบบเดิม
   if (/ศิษย์เก่า|alumni/i.test(v)) return 'alumni';
   if (/ทุกคน|all/i.test(v)) return 'all';
   if (/นักศึกษา|student/i.test(v)) return 'students';
@@ -1535,7 +1557,7 @@ function alumniMsg_(ev, cfg) {
   if (s === STATUS_PENDING) return [textMsg_('ได้รับคำขอยืนยันศิษย์เก่าของคุณแล้ว ⏳ รอเจ้าหน้าที่ตรวจสอบ ระบบจะแจ้งผลทางแชทนี้')];
   if (s === STATUS_OK) return [textMsg_('บัญชีนี้ยืนยันเป็นนักศึกษาปัจจุบันอยู่ หากจบการศึกษาแล้ว แจ้งเจ้าหน้าที่ (เมนู "ติดต่อเรา") ให้เปลี่ยนสถานะเป็นศิษย์เก่า')];
   if (s === STATUS_REVOKED) return [textMsg_('บัญชีของคุณถูกระงับ กรุณาติดต่อเจ้าหน้าที่ MBA')];
-  return [linkMsg_('ยืนยันตัวตนศิษย์เก่า MBA', 'สำหรับผู้ที่จบการศึกษาแล้ว — กรอกเท่าที่จำได้ (ชื่อ หลักสูตร รุ่นหรือปีที่จบ และรหัสนักศึกษา อีเมล หรือเบอร์โทร อย่างใดอย่างหนึ่ง) เจ้าหน้าที่จะยืนยันให้ แล้วคุณจะได้รับข่าวกิจกรรมรวมรุ่นและสัมมนา', liffWith_(cfg, 'as=alumni'), 'ยืนยันศิษย์เก่า')];
+  return [linkMsg_('ยืนยันตัวตนศิษย์เก่า MBA', 'สำหรับผู้ที่จบการศึกษาแล้ว — กรอกเท่าที่จำได้ (ชื่อ หลักสูตร รุ่นหรือปีที่จบ และรหัสนักศึกษา อีเมล หรือเบอร์โทร อย่างใดอย่างหนึ่ง) แล้วคุณจะได้รับข่าวกิจกรรมรวมรุ่นและสัมมนาทางแชทนี้', liffWith_(cfg, 'as=alumni'), 'ยืนยันศิษย์เก่า')];
 }
 
 function validateAlumni_(p, cfg) {
@@ -1557,7 +1579,10 @@ function validateAlumni_(p, cfg) {
   return out;
 }
 
-// ศิษย์เก่าไม่ต้องใช้อีเมลมหาวิทยาลัย/รหัส OTP: ส่งคำขอ → แอดมินกดอนุมัติใน LINE
+// ศิษย์เก่าไม่ต้องใช้อีเมลมหาวิทยาลัย/รหัส OTP: กรอกฟอร์ม → ยืนยันทันที (ALUMNI_APPROVAL = อัตโนมัติ)
+// หรือรอแอดมินกดอนุมัติใน LINE (แอดมินอนุมัติ / คนที่เคยถูกเปลี่ยนเป็น "ไม่อนุมัติ")
+function alumniManual_(cfg) { return /แอดมิน|admin|manual/i.test(str_(cfg.ALUMNI_APPROVAL)); }
+
 function apiAlumniApply_(user, b) {
   const cfg = getConfig_();
   const p = validateAlumni_(b.profile || {}, cfg);
@@ -1565,7 +1590,7 @@ function apiAlumniApply_(user, b) {
   const dayKey = 'alumday:' + user.userId + ':' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd');
   const count = Number(cache.get(dayKey) || 0);
   if (count >= 3) throw new UserError('limit', 'ส่งคำขอเกินจำนวนที่กำหนดในวันนี้ กรุณาลองใหม่พรุ่งนี้หรือติดต่อเจ้าหน้าที่');
-  let row;
+  let row, auto;
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -1577,20 +1602,31 @@ function apiAlumniApply_(user, b) {
     if (s === STATUS_ALUMNI) return { ok: true, state: 'alumni', alumni: alumniPayload_(mine) };
     if (p.studentId && takenBy_(rows, 'student_id', p.studentId, user.userId)) throw new UserError('sid_taken', 'รหัสนักศึกษานี้ถูกใช้ยืนยันกับบัญชี LINE อื่นแล้ว กรุณาติดต่อเจ้าหน้าที่ MBA');
     const now = nowStr_();
+    auto = !alumniManual_(cfg) && s !== STATUS_REJECTED;
     row = Object.assign({}, mine || {}, {
-      status: STATUS_PENDING, name_th: p.nameTh, name_en: '', student_id: p.studentId, program: p.program, cohort: p.cohort,
+      status: auto ? STATUS_ALUMNI : STATUS_PENDING, name_th: p.nameTh, name_en: '', student_id: p.studentId, program: p.program, cohort: p.cohort,
       email: p.email, phone: p.phone, updated_at: now, line_name: user.name, line_user_id: user.userId,
-      note: 'ขอยืนยันศิษย์เก่า ' + now + (p.hint ? ' · ข้อมูลช่วยยืนยัน: ' + p.hint : ''),
+      note: (auto ? 'ยืนยันศิษย์เก่าอัตโนมัติ ' : 'ขอยืนยันศิษย์เก่า ') + now + (p.hint ? ' · ข้อมูลช่วยยืนยัน: ' + p.hint : ''),
     });
+    if (auto && !str_(row.verified_at)) row.verified_at = now;
     writeRow_('Students', row, mine ? mine._row : 0);
     cache.put(dayKey, String(count + 1), 24 * 60 * 60);
   } finally {
     lock.releaseLock();
   }
-  log_('alumni_apply', user.userId, (p.studentId ? maskId_(p.studentId) + ' ' : '') + (p.email ? maskEmail_(p.email) : ''));
+  log_(auto ? 'alumni_auto' : 'alumni_apply', user.userId, (p.studentId ? maskId_(p.studentId) + ' ' : '') + (p.email ? maskEmail_(p.email) : ''));
+  if (auto) {
+    trackApi_(user.userId, 'ยืนยันศิษย์เก่าสำเร็จ');
+    try { push_(user.userId, [alumniWelcome_()]); } catch (err) { log_('push_error', user.userId, String(err).slice(0, 300)); }
+    return { ok: true, state: 'alumni', alumni: alumniPayload_(row) };
+  }
   trackApi_(user.userId, 'ส่งคำขอศิษย์เก่า');
   notifyAdmins_(cfg, [{ type: 'flex', altText: cut_('คำขอยืนยันศิษย์เก่า: ' + p.nameTh, 400), contents: alumniBubble_(row) }]);
   return { ok: true, state: 'pending', alumni: alumniPayload_(row) };
+}
+
+function alumniWelcome_() {
+  return Object.assign(textMsg_('🎓 ยืนยันศิษย์เก่า MBA เรียบร้อยแล้ว\nคุณจะได้รับข่าวกิจกรรมรวมรุ่น สัมมนา และประกาศสำหรับศิษย์เก่าทางแชทนี้'), quick_([['ประกาศคณะฯ', 'ประกาศคณะฯ'], ['ติดต่อเรา', 'ติดต่อเรา']]));
 }
 
 function notifyAdmins_(cfg, messages) {
@@ -1643,7 +1679,10 @@ function adminEntry_(ev, cfg) {
   if (isAdmin_(uid, cfg)) return [adminMenuMsg_()];
   const name = adminName_(uid);
   log_('admin_request', uid, name);
-  return [textMsg_('เมนูนี้สำหรับเจ้าหน้าที่ผู้ดูแลเท่านั้น\n\nถ้าคุณเป็นเจ้าหน้าที่ แจ้งผู้ดูแลระบบให้เปิดสิทธิ์ (เมนูชีต UBS MBA LINE → 👤 เพิ่มผู้ดูแล LINE) โดยบอกชื่อ LINE ของคุณ: "' + name + '"')];
+  let code = '';
+  try { code = adminRequest_(uid, name); } catch (err) { log_('admin_request_error', '', String(err).slice(0, 300)); }
+  if (!code) return [textMsg_('เมนูนี้สำหรับเจ้าหน้าที่ผู้ดูแลเท่านั้น\n\nถ้าคุณเป็นเจ้าหน้าที่ กรุณาติดต่อผู้ดูแลระบบให้เปิดสิทธิ์')];
+  return [textMsg_('เมนูนี้สำหรับเจ้าหน้าที่ผู้ดูแลเท่านั้น\n\nถ้าคุณเป็นเจ้าหน้าที่: บอกรหัส ' + code + ' กับเจ้าหน้าที่ที่ดูแลชีต "UBS MBA LINE – เนื้อหา" ให้ติ๊ก "อนุญาต" ในแท็บ Admins (แถวรหัส ' + code + ')\nเปิดสิทธิ์แล้วระบบจะแจ้งในแชทนี้')];
 }
 
 function adminMenuMsg_() {
@@ -1783,10 +1822,11 @@ function admPublish_(ev, uid, s, send) {
   try {
     const sh = sheetOf_('Announcements');
     const sentCol = ensureHeader_(sh, 'ส่งเข้า LINE เมื่อ');
-    ensureHeader_(sh, 'ส่งถึง');
+    ensureAudienceCols_(sh);
     rowIdx = firstFreeRow_(sh);
     writeRow_('Announcements', Object.assign(admDraftRow_(s), {
-      show: true, sent_at: send ? '' : 'ไม่ได้ส่งเข้า LINE (บันทึกจาก LINE)', source: 'LINE: ' + name, audience: AUDIENCE[s.audience],
+      show: true, sent_at: send ? '' : 'ไม่ได้ส่งเข้า LINE (บันทึกจาก LINE)', source: 'LINE: ' + name,
+      aud_students: s.audience !== 'alumni', aud_alumni: s.audience !== 'students',
     }), rowIdx);
     setAdmState_(uid, null);
     if (send) {
@@ -1832,7 +1872,7 @@ function admDecide_(ev, uid, targetUid, approve) {
   log_(approve ? 'alumni_approved' : 'alumni_rejected', targetUid, 'by ' + uid);
   try {
     push_(targetUid, [approve
-      ? Object.assign(textMsg_('🎓 ยืนยันศิษย์เก่า MBA เรียบร้อยแล้ว\nคุณจะได้รับข่าวกิจกรรมรวมรุ่น สัมมนา และประกาศสำหรับศิษย์เก่าทางแชทนี้'), quick_([['ประกาศคณะฯ', 'ประกาศคณะฯ'], ['ติดต่อเรา', 'ติดต่อเรา']]))
+      ? alumniWelcome_()
       : Object.assign(textMsg_('ขออภัย ยังยืนยันสถานะศิษย์เก่าจากข้อมูลที่ส่งมาไม่ได้\nกรุณาติดต่อเจ้าหน้าที่ หรือส่งคำขอใหม่พร้อมข้อมูลเพิ่มเติม (พิมพ์ "ศิษย์เก่า")'), quick_([['ติดต่อเรา', 'ติดต่อเรา'], ['ส่งคำขอใหม่', 'ศิษย์เก่า']]))]);
   } catch (err) { log_('push_error', targetUid, String(err).slice(0, 300)); }
   const left = readRows_('Students').filter(r => str_(r.status) === STATUS_PENDING).length;
@@ -1845,7 +1885,7 @@ function adminListMsg_() {
   if (!rows.length) return textMsg_('ยังไม่มีประกาศที่แสดงอยู่');
   const items = rows.map(r => box_('horizontal', [
     box_('vertical', [txt_(str_(r.title), { size: 'sm', color: COLOR.navy, weight: 'bold', maxLines: 2 }),
-      txt_([fmtDate_(r.date, 'd MMM yyyy'), str_(r.audience) || 'ไม่ได้เลือกกลุ่ม'].filter(Boolean).join(' · ') || ' ', { size: 'xxs', color: COLOR.gray })], { flex: 5 }),
+      txt_([fmtDate_(r.date, 'd MMM yyyy'), AUDIENCE[audienceOf_(r)] || 'ทุกคน (ค่าเริ่มต้น)'].filter(Boolean).join(' · ') || ' ', { size: 'xxs', color: COLOR.gray })], { flex: 5 }),
     pbBtn_('ซ่อน', 'adm:hide:' + r._row + ':' + str_(r.title).slice(0, 30), { style: 'secondary', color: '#E9EEF9', flex: 2, gravity: 'center' }),
   ], { spacing: 'sm', paddingAll: '8px', backgroundColor: COLOR.bg, cornerRadius: '8px' }));
   return {
@@ -1858,7 +1898,8 @@ function admHide_(ev, arg) {
   const m = /^(\d+):(.*)$/.exec(arg);
   const r = m && readRows_('Announcements').filter(x => x._row === Number(m[1]))[0];
   if (!r || str_(r.title).slice(0, 30) !== m[2]) return reply_(ev.replyToken, [textMsg_('ประกาศนี้ถูกย้ายหรือแก้ไขแล้ว — กด "ประกาศล่าสุด" อีกครั้ง')]);
-  sheetOf_('Announcements').getRange(r._row, TABLES.Announcements.findIndex(p => p[0] === 'show') + 1).setValue(false);
+  const ash = sheetOf_('Announcements');
+  ash.getRange(r._row, colOf_(ash, 'Announcements', 'show')).setValue(false);
   bumpData_();
   log_('admin_hide', userOf_(ev), cut_(str_(r.title), 80));
   return reply_(ev.replyToken, [textMsg_('ซ่อน "' + cut_(str_(r.title), 60) + '" แล้ว (ไม่ขึ้นในเมนูประกาศ) — ติ๊ก "แสดง" ในชีตเพื่อเอากลับมา')]);
@@ -2128,10 +2169,36 @@ function studentValidation_(sh) {
   sh.getRange('B2:B').setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).build());
 }
 
-function audienceValidation_(sh) {
-  if (!sh) return;
-  const col = ensureHeader_(sh, 'ส่งถึง');
-  sh.getRange(2, col, 300, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList([AUDIENCE.students, AUDIENCE.alumni, AUDIENCE.all], true).build());
+// ช่องติ๊กผู้รับ 2 ช่อง วางก่อน "แสดง" (เลือกผู้รับก่อนติ๊กแสดง = ส่ง) + ย้ายค่าจากคอลัมน์ "ส่งถึง" แบบเดิมแล้วลบทิ้ง
+const AUD_NOTE = 'เลือกผู้รับก่อนติ๊ก "แสดง" (ติ๊กแสดง = ส่งเข้า LINE ทันที)\n• ติ๊ก "ส่งนักศึกษาปัจจุบัน" อย่างเดียว = นักศึกษาที่ยืนยันตัวตนแล้ว\n• ติ๊ก "ส่งศิษย์เก่า" อย่างเดียว = ศิษย์เก่าที่ยืนยันแล้ว\n• ติ๊กทั้ง 2 ช่อง = เพื่อนทุกคนของ OA\n• ไม่ติ๊กเลย = ตามค่าเริ่มต้น AUTO_ANNOUNCE_TO (ปกติคือทุกคน)';
+function ensureAudienceCols_(sh) {
+  if (!sh) return false;
+  const head = () => sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(h => String(h).trim());
+  const L = { st: 'ส่งนักศึกษาปัจจุบัน', al: 'ส่งศิษย์เก่า', show: 'แสดง', legacy: 'ส่งถึง' };
+  let h = head();
+  if (h.indexOf(L.st) >= 0 && h.indexOf(L.al) >= 0) return false;
+  const at = (h.indexOf(L.show) + 1) || (TABLES.Announcements.findIndex(p => p[0] === 'show') + 1);
+  sh.insertColumnsBefore(at, 2);
+  sh.getRange(1, at, 1, 2).setValues([[L.st, L.al]]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
+  sh.getRange(1, at).setNote(AUD_NOTE); sh.getRange(1, at + 1).setNote(AUD_NOTE);
+  sh.getRange(2, at, 300, 2).insertCheckboxes();
+  sh.setColumnWidth(at, 150); sh.setColumnWidth(at + 1, 110);
+  h = head();
+  const lc = h.indexOf(L.legacy) + 1;
+  if (lc) {
+    const n = sh.getLastRow() - 1;
+    if (n > 0) {
+      const vals = sh.getRange(2, lc, n, 1).getValues().map(r => String(r[0] || ''));
+      const out = vals.map(v => {
+        const a = audienceOf_({ audience: v });
+        return [a === 'students' || a === 'all', a === 'alumni' || a === 'all'];
+      });
+      sh.getRange(2, at, n, 2).setValues(out);
+    }
+    sh.deleteColumn(lc);
+  }
+  bumpData_();
+  return true;
 }
 
 function setConfigValue_(key, value) {
@@ -2160,6 +2227,7 @@ function addLineAdmin() {
   if (!pick) return ui.alert('หมายเลขไม่ถูกต้อง');
   setConfigValue_('ADMIN_LINE_IDS', cur.concat([str_(pick.user)]).join(','));
   log_('admin_added', str_(pick.user), str_(pick.detail));
+  try { markAdminRow_(str_(pick.user), true, 'เป็นผู้ดูแลแล้ว (เพิ่มจากไฟล์หลัก) ' + nowStr_()); } catch (err) { /* ไม่มีแท็บ Admins */ }
   try { push_(str_(pick.user), [textMsg_('✅ คุณเป็นผู้ดูแล UBS MBA LINE แล้ว\nพิมพ์ "แอดมิน" เพื่อเปิดเมนู: ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ')]); } catch (err) { /* ignore */ }
   ui.alert('เพิ่ม "' + (str_(pick.detail) || 'ผู้ดูแล') + '" เป็นผู้ดูแลแล้ว ✅');
 }
@@ -2169,6 +2237,7 @@ function upgradeAlumniDashboard() {
   MEMO_ = {};
   const done = [];
   if (!readRows_('Config').some(r => str_(r.key) === 'ADMIN_LINE_IDS')) { setConfigValue_('ADMIN_LINE_IDS', ''); done.push('เพิ่มค่า ADMIN_LINE_IDS ในแท็บ Config'); }
+  if (ensureSettingRow_('ALUMNI_APPROVAL')) done.push('ศิษย์เก่ายืนยันอัตโนมัติ — เปลี่ยนเป็น "แอดมินอนุมัติ" ได้ที่ ALUMNI_APPROVAL ในแท็บ Settings ของไฟล์เนื้อหา');
   const consent = readRows_('Config').filter(r => str_(r.key) === 'CONSENT_TEXT')[0];
   if (consent && str_(consent.value) === LEGACY_CONSENT) {
     setConfigValue_('CONSENT_TEXT', CONFIG_DEFAULTS.filter(r => r[0] === 'CONSENT_TEXT')[0][1]);
@@ -2176,8 +2245,8 @@ function upgradeAlumniDashboard() {
   }
   studentValidation_(db_().getSheetByName('Students'));
   done.push('แท็บ Students: สถานะเพิ่ม ' + [STATUS_ALUMNI, STATUS_PENDING, STATUS_REJECTED].join(' / '));
-  audienceValidation_(sheetOf_('Announcements'));
-  done.push('แท็บ Announcements: คอลัมน์ "ส่งถึง" (นักศึกษาปัจจุบัน / ศิษย์เก่า / ทุกคน)');
+  if (ensureAudienceCols_(sheetOf_('Announcements'))) done.push('แท็บ Announcements: ช่องติ๊ก "ส่งนักศึกษาปัจจุบัน" / "ส่งศิษย์เก่า" (ก่อนช่อง "แสดง")');
+  if (ensureAdminsSheet_().created) done.push('แท็บ Admins ในไฟล์เนื้อหา: คนที่พิมพ์ "แอดมิน" ขึ้นที่นี่ — ติ๊ก "อนุญาต" = เปิดสิทธิ์ผู้ดูแล LINE');
   ensureEventsSheet_();
   done.push('แท็บ Events: ประวัติการใช้งานแบบไม่ระบุตัวตน');
   const url = refreshDashboard();
@@ -2188,4 +2257,110 @@ function upgradeAlumniDashboard() {
   const msg = 'อัปเกรดเรียบร้อย ✅\n\n• ' + done.join('\n• ') + '\n\nขั้นต่อไป: ให้เจ้าหน้าที่พิมพ์ "แอดมิน" ในแชท LINE แล้วกดเมนู 👤 เพิ่มผู้ดูแล LINE';
   try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
   return msg;
+}
+
+/* ------------------- ผู้ดูแล LINE จากไฟล์เนื้อหา (แท็บ Admins) ------------------- */
+// ชีตเก็บแค่ชื่อ LINE + รหัส 6 หลัก; รหัส → LINE userId อยู่ใน Script properties (ADMIN_REQS)
+// เจ้าหน้าที่ติ๊ก "อนุญาต" เมื่อเพื่อนร่วมงานบอกรหัสตรงกับในแชท — กันคนนอกตั้งชื่อ LINE เลียนแบบ
+const ADMIN_NOTE = 'ติ๊ก = เปิดสิทธิ์ผู้ดูแล LINE (ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ ผ่านมือถือ)\nติ๊กเฉพาะเมื่อเจ้าหน้าที่คนนั้นบอกรหัสตรงกับที่ขึ้นในแชทของเขา\nเอาติ๊กออก = ปิดสิทธิ์';
+const ADMIN_PENDING_MAX = 30;
+
+function ensureAdminsSheet_() {
+  const book = bookOf_('Admins');
+  let sh = book.getSheetByName('Admins');
+  const created = !sh;
+  if (!sh) sh = book.insertSheet('Admins');
+  if (created || sh.getLastRow() === 0) {
+    const head = TABLES.Admins.map(p => p[1]);
+    sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
+    sh.getRange(1, 4).setNote(ADMIN_NOTE);
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 220); sh.setColumnWidth(3, 110); sh.setColumnWidth(4, 90); sh.setColumnWidth(5, 280);
+  }
+  return { sh: sh, created: created };
+}
+
+function adminReqs_() { try { return JSON.parse(prop_('ADMIN_REQS') || '{}'); } catch (err) { return {}; } }
+
+function adminRequest_(uid, name) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return '';
+  try {
+    const sh = ensureAdminsSheet_().sh;
+    const reqs = adminReqs_();
+    let code = Object.keys(reqs).filter(c => reqs[c] === uid)[0];
+    const rows = readRows_('Admins');
+    const mine = code && rows.filter(r => str_(r.code) === code)[0];
+    if (mine) {
+      sh.getRange(mine._row, 1, 1, 2).setValues([[nowStr_(), safeCell_(name)]]);
+      return code;
+    }
+    if (rows.filter(r => !truthy_(r.allow)).length >= ADMIN_PENDING_MAX) return '';
+    if (!code) {
+      do { code = String(100000 + Math.floor(Math.random() * 900000)); } while (reqs[code]);
+      reqs[code] = uid;
+      PropertiesService.getScriptProperties().setProperty('ADMIN_REQS', JSON.stringify(reqs));
+    }
+    writeRow_('Admins', { requested_at: nowStr_(), line_name: name, code: code, allow: false, note: 'รอเปิดสิทธิ์ — ถามรหัสจากเจ้าตัวก่อนติ๊ก' });
+    try { sh.getRange(sh.getLastRow(), colOf_(sh, 'Admins', 'allow')).insertCheckboxes(); } catch (err) { /* ใช้ TRUE/FALSE ได้ */ }
+    return code;
+  } finally { lock.releaseLock(); }
+}
+
+function markAdminRow_(uid, on, note) {
+  const reqs = adminReqs_();
+  const code = Object.keys(reqs).filter(c => reqs[c] === uid)[0];
+  if (!code) return;
+  const sh = sheetOf_('Admins');
+  const row = readRows_('Admins').filter(r => str_(r.code) === code)[0];
+  if (!row) return;
+  sh.getRange(row._row, colOf_(sh, 'Admins', 'allow')).setValue(on);
+  sh.getRange(row._row, colOf_(sh, 'Admins', 'note')).setValue(note);
+}
+
+// ทริกเกอร์แก้ไขไฟล์เนื้อหา: ติ๊ก/เอาติ๊กออกในคอลัมน์ "อนุญาต" ของแท็บ Admins
+function onAdminsEdit_(e) {
+  const sh = e && e.range && e.range.getSheet();
+  if (!sh || sh.getName() !== 'Admins') return;
+  const allowCol = colOf_(sh, 'Admins', 'allow');
+  const r0 = e.range.getRow(), c0 = e.range.getColumn();
+  const r1 = r0 + e.range.getNumRows() - 1, c1 = c0 + e.range.getNumColumns() - 1;
+  if (r1 < 2 || allowCol < c0 || allowCol > c1) return;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    const reqs = adminReqs_();
+    const cfgRow = readRows_('Config').filter(r => str_(r.key) === 'ADMIN_LINE_IDS')[0];
+    let ids = list_(cfgRow ? cfgRow.value : '');
+    const before = ids.join(',');
+    const noteCol = colOf_(sh, 'Admins', 'note');
+    const now = nowStr_();
+    readRows_('Admins').filter(r => r._row >= Math.max(r0, 2) && r._row <= r1).forEach(row => {
+      const uid = reqs[str_(row.code)];
+      if (!uid) { if (str_(row.code)) sh.getRange(row._row, noteCol).setValue('ไม่พบรหัสนี้ — ให้เจ้าตัวพิมพ์ "แอดมิน" ในแชทอีกครั้ง'); return; }
+      const on = truthy_(row.allow), has = ids.indexOf(uid) >= 0;
+      if (on && !has) {
+        ids.push(uid);
+        sh.getRange(row._row, noteCol).setValue('เป็นผู้ดูแลแล้ว ' + now);
+        log_('admin_added', uid, str_(row.line_name) + ' (ติ๊กในไฟล์เนื้อหา)');
+        try { push_(uid, [textMsg_('✅ คุณเป็นผู้ดูแล UBS MBA LINE แล้ว\nพิมพ์ "แอดมิน" เพื่อเปิดเมนู: ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ')]); } catch (err) { log_('push_error', uid, String(err).slice(0, 300)); }
+      } else if (!on && has) {
+        ids = ids.filter(x => x !== uid);
+        sh.getRange(row._row, noteCol).setValue('ปิดสิทธิ์แล้ว ' + now);
+        log_('admin_removed', uid, str_(row.line_name) + ' (เอาติ๊กออกในไฟล์เนื้อหา)');
+      }
+    });
+    if (ids.join(',') !== before) setConfigValue_('ADMIN_LINE_IDS', ids.join(','));
+  } finally { lock.releaseLock(); }
+}
+
+// เพิ่มแถวค่าตั้งค่าที่ยังไม่มี (ค่าที่เจ้าหน้าที่แก้ได้ → แท็บ Settings ของไฟล์เนื้อหา)
+function ensureSettingRow_(key) {
+  const d = CONFIG_DEFAULTS.filter(r => r[0] === key)[0];
+  if (!d) return false;
+  const table = isSplit_() && CONTENT_KEYS.indexOf(key) >= 0 ? 'Settings' : 'Config';
+  if (readRows_(table).some(r => str_(r.key) === key)) return false;
+  sheetOf_(table).appendRow(d.slice());
+  bumpData_();
+  return true;
 }

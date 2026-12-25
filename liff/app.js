@@ -1,4 +1,4 @@
-/* UBS MBA – LIFF: ยืนยันตัวตนนักศึกษาด้วยอีเมล @ubu.ac.th + บัตรนักศึกษา / ศิษย์เก่าส่งคำขอให้เจ้าหน้าที่อนุมัติ */
+/* UBS MBA – LIFF: ยืนยันตัวตนนักศึกษาด้วยอีเมล @ubu.ac.th + บัตรนักศึกษา / ศิษย์เก่ากรอกฟอร์ม (ยืนยันอัตโนมัติ หรือรอแอดมินอนุมัติตามค่า ALUMNI_APPROVAL) */
 (function () {
   const CFG = window.APP_CONFIG || {};
   const params = new URLSearchParams(location.search);
@@ -320,7 +320,7 @@
       const alum = { nameTh: 'สมชาย ใจดี', program: 'MBA ภาคปกติ', cohort: 'จบปี 2560' };
       const mk = params.get('mock');
       if (action === 'status') return Object.assign(base, mk === 'verified' ? { state: 'verified', card: sample } : /^(alumni|pending|rejected)$/.test(mk) ? { state: mk, alumni: alum } : { state: 'new' });
-      if (action === 'alumniApply') return { ok: true, state: 'pending', alumni: { nameTh: d.profile.nameTh, program: d.profile.program, cohort: d.profile.cohort } };
+      if (action === 'alumniApply') return { ok: true, state: 'alumni', alumni: { nameTh: d.profile.nameTh, program: d.profile.program, cohort: d.profile.cohort } };
       if (action === 'requestOtp') return { ok: true, email: d.email, cooldown: 60 };
       if (action === 'verifyOtp') {
         if (d.code !== '123456') { const e = new Error('รหัสไม่ถูกต้อง (กรอกได้อีก 4 ครั้ง)'); e.code = 'otp_wrong'; throw e; }

@@ -15,6 +15,8 @@ const quoted = []; // values written with a leading ' (stored as plain text, lik
 const cell = c => (typeof c === 'string' && c[0] === "'") ? (quoted.push(c), c.slice(1)) : c;
 let fileSeq = 0;
 
+// แถว Announcements แบบเดิม [วันที่, หัวข้อ, รายละเอียด, ลิงก์, รูป, แสดง, ...] → แทรกช่องติ๊กผู้รับ 2 ช่องก่อน "แสดง"
+const A = r => { const o = r.slice(); o.splice(5, 0, '', ''); return o; };
 function makeSheet(name, book) {
   const data = [];
   const width = () => Math.max(0, ...data.map(r => r.length));
@@ -25,12 +27,15 @@ function makeSheet(name, book) {
     setFontWeight() { return this; }, setBackground() { return this; }, setFontColor() { return this; },
     setNumberFormat() { return this; }, setDataValidation() { return this; }, insertCheckboxes() { return this; }, getRow() { return row; },
     setValue(v) { return this.setValues([[v]]); }, getDisplayValue() { return String(this.getValues()[0][0] ?? ''); },
+    setNote(n) { (book && (book._notes = book._notes || {}))[name + '!' + row + ':' + col] = n; return this; },
   });
   return {
     _data: data, getName: () => name, getParent: () => book,
     setName(n) { if (book) { delete book._sheets[name]; book._sheets[n] = this; } name = n; return this; },
     copyTo(target) { const c = target.insertSheet('Copy of ' + name); data.forEach(r => c._data.push(r.slice())); return c; },
     deleteRow(i) { data.splice(i - 1, 1); },
+    insertColumnsBefore(c, n) { data.forEach(r => { while (r.length < c - 1) r.push(''); r.splice(c - 1, 0, ...Array(n).fill('')); }); },
+    deleteColumn(c) { data.forEach(r => { if (r.length >= c) r.splice(c - 1, 1); }); },
     getDataRange: () => { reads.n++; return { getValues: () => pad().map(r => r.slice()) }; },
     getRange: (a, b, c, d) => typeof a === 'string' ? range(1, 1, 1, 1) : range(a, b, c || 1, d || 1),
     appendRow(r) { data.push(r.map(cell)); },
@@ -234,7 +239,7 @@ hook([textEv('เอกสาร')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.footer.contents[0].action.uri.includes('drive.google.com'), 'documents link');
 hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].text === 'ยังไม่มีประกาศใหม่ในขณะนี้', 'no news');
-sheets.Announcements._data.push(['2026-12-01', 'ปฐมนิเทศ MBA', 'รายละเอียด', 'https://x.y/1', '', true]);
+sheets.Announcements._data.push(A(['2026-12-01', 'ปฐมนิเทศ MBA', 'รายละเอียด', 'https://x.y/1', '', true]));
 hook([textEv('ประกาศคณะฯ')], props.WEBHOOK_KEY);
 ok(lastReply().messages[0].contents.type === 'bubble', 'news bubble');
 hook([textEv('บัตรนักศึกษา')], props.WEBHOOK_KEY);
@@ -297,34 +302,34 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   const ann = sheets.Announcements;
   const toasts = [];
   const ev = (row, col) => ({ range: { getSheet: () => ann, getRow: () => row, getColumn: () => col, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast: m => toasts.push(m) } });
-  ann._data.push(['2026-12-03', 'ประกาศใหม่ทดสอบ', 'รายละเอียด', '', '', false]);
+  ann._data.push(A(['2026-12-03', 'ประกาศใหม่ทดสอบ', 'รายละเอียด', '', '', false]));
   const r = ann._data.length;
   let before = sent.line.length;
   ctx.onAnnouncementEdit(ev(r, 2));
   ok(sent.line.length === before, 'title edit without tick sends nothing');
-  ann._data[r - 1][5] = true;
-  ctx.onAnnouncementEdit(ev(r, 6));
+  ann._data[r - 1][7] = true;
+  ctx.onAnnouncementEdit(ev(r, 8));
   let call = sent.line.slice(before);
   ok(call.length === 1 && call[0].url.endsWith('/broadcast') && /ประกาศใหม่ทดสอบ/.test(toasts[toasts.length - 1]), 'tick แสดง → broadcast + toast');
   before = sent.line.length;
-  ctx.onAnnouncementEdit(ev(r, 6));
+  ctx.onAnnouncementEdit(ev(r, 8));
   ok(sent.line.length === before, 'already sent → not sent twice');
-  ann._data.push(['2026-12-03', '', '', '', '', true]);
+  ann._data.push(A(['2026-12-03', '', '', '', '', true]));
   before = sent.line.length;
-  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ctx.onAnnouncementEdit(ev(ann._data.length, 8));
   ok(sent.line.length === before, 'tick without title sends nothing');
   ann._data[ann._data.length - 1][1] = 'หัวข้อมาทีหลัง';
   ctx.onAnnouncementEdit(ev(ann._data.length, 2));
   ok(sent.line.length === before + 1, 'title typed after tick → sent');
   sheets.Config._data.push(['AUTO_ANNOUNCE_TO', 'นักศึกษา', '']);
-  ann._data.push(['2026-12-04', 'เฉพาะนักศึกษา', '', '', '', true]);
+  ann._data.push(A(['2026-12-04', 'เฉพาะนักศึกษา', '', '', '', true]));
   before = sent.line.length;
-  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ctx.onAnnouncementEdit(ev(ann._data.length, 8));
   ok(sent.line.slice(before)[0].url.endsWith('/multicast'), 'AUTO_ANNOUNCE_TO=นักศึกษา → multicast');
   sheets.Config._data[sheets.Config._data.length - 1][1] = 'ปิด';
-  ann._data.push(['2026-12-05', 'ปิดอยู่', '', '', '', true]);
+  ann._data.push(A(['2026-12-05', 'ปิดอยู่', '', '', '', true]));
   before = sent.line.length;
-  ctx.onAnnouncementEdit(ev(ann._data.length, 6));
+  ctx.onAnnouncementEdit(ev(ann._data.length, 8));
   ok(sent.line.length === before, 'AUTO_ANNOUNCE_TO=ปิด → nothing');
   ctx.onAnnouncementEdit({ range: { getSheet: () => sheets.FAQ, getRow: () => 2, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 } });
   ok(sent.line.length === before, 'other tabs ignored');
@@ -352,7 +357,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(ann._data.length === rows0, 'non-Drive NEWS_URL → no sync');
   // Drive folder: blank checkbox rows (FALSE) are reused, not appended after
   setCfg('NEWS_URL', 'https://drive.google.com/drive/folders/NEWSFOLDER1234?usp=drive_link');
-  ann._data.push(['', '', '', '', '', false], ['', '', '', '', '', false]);
+  ann._data.push(A(['', '', '', '', '', false]), A(['', '', '', '', '', false]));
   const freeRow = ann._data.length - 1;
   for (const k in cache) delete cache[k];
   let before = sent.line.length;
@@ -361,7 +366,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   const synced = ann._data.filter(r => /^Drive:/.test(r[srcCol] || ''));
   ok(srcCol > 0 && synced.length === 2, 'tap ประกาศคณะฯ syncs folder + subfolder files');
   ok(ann._data[freeRow - 1][srcCol] === 'Drive:FILE_S' && ann._data[freeRow][srcCol] === 'Drive:FILE_A', 'synced rows fill blank checkbox rows, oldest first');
-  ok(ann._data[freeRow][1] === 'ประกาศ มอบ. ปฏิทินการศึกษา ปีการศึกษา 2569' && ann._data[freeRow][5] === true, 'title = file name without .pdf, ticked');
+  ok(ann._data[freeRow][1] === 'ประกาศ มอบ. ปฏิทินการศึกษา ปีการศึกษา 2569' && ann._data[freeRow][7] === true, 'title = file name without .pdf, ticked');
   const reply = JSON.stringify(sent.line.slice(before));
   ok(sent.line.slice(before).every(x => x.url.endsWith('/reply')) && reply.includes('ปฏิทินการศึกษา') && reply.includes('drive.google.com/file/d/FILE_A'), 'reply shows synced file with read-more link, no push');
   // throttled: second tap within 5 min doesn't re-read Drive; idempotent anyway
@@ -382,7 +387,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   // file removed from folder → unticked
   newsFiles = newsFiles.filter(f => f.getId() !== 'FILE_A');
   ctx.syncNewsFolder();
-  ok(ann._data[freeRow][5] === false, 'removed file → แสดง unticked');
+  ok(ann._data[freeRow][7] === false, 'removed file → แสดง unticked');
   // push mode: only files created after NEWS_SYNC_SINCE, once
   sheets.Config._data.find(r => r[0] === 'NEWS_FOLDER_SYNC')[1] = 'แสดงและส่ง';
   sheets.Config._data.filter(r => r[0] === 'AUTO_ANNOUNCE_TO').forEach(r => { r[1] = 'ทุกคน'; });
@@ -466,7 +471,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   raw([textEv('ไม่ได้รับรหัสเลยค่ะ')]);
   ok(lastReply().messages[0].contents.body.contents[2].text === 'คำตอบใหม่จากเจ้าหน้าที่', 'staff edit shows immediately after onEdit');
   // dates survive the cache (announcement date formatting unchanged)
-  sheets.Announcements._data.push([new Date('2026-12-20T03:00:00Z'), 'ทดสอบวันที่', '', '', '', true]);
+  sheets.Announcements._data.push(A([new Date('2026-12-20T03:00:00Z'), 'ทดสอบวันที่', '', '', '', true]));
   ctx.onEdit();
   raw([textEv('ประกาศคณะฯ')]); const fresh = JSON.stringify(lastReply());
   raw([textEv('ประกาศคณะฯ')]); const cached = JSON.stringify(lastReply());
@@ -519,7 +524,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ctx.splitContentSheet();
   const B = books[props.CONTENT_SHEET_ID];
   ok(B && B !== spreadsheet, 'content spreadsheet created');
-  ok(['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'].every(n => B.getSheetByName(n)) && !B.getSheetByName('Sheet1'), 'content tabs in new file');
+  ok(['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings', 'Admins'].every(n => B.getSheetByName(n)) && !B.getSheetByName('Sheet1'), 'content tabs in new file');
   ok(Object.keys(sheets).sort().join() === 'Config,Events,Log,Students', 'main file keeps only Students/Config/Log/Events');
   ok(B._sheets.Announcements._data.length === annCount, 'announcements moved intact');
   ok(!sheets.Config._data.some(r => r[0] === 'OFFICE_PHONE') && B._sheets.Settings._data.find(r => r[0] === 'OFFICE_PHONE')[1] === officeBefore, 'office settings moved to Settings');
@@ -548,10 +553,10 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   for (const k in cache) delete cache[k];
   hook([textEv('ติดต่อเรา')], props.WEBHOOK_KEY);
   B._sheets.Settings._data.filter(r => r[0] === 'OFFICE_HOURS').forEach(r => { r[1] = '09:00–15:00'; });
-  ann._data.push(['2026-12-21', 'ประกาศจากไฟล์เนื้อหา', '', '', '', true]);
+  ann._data.push(A(['2026-12-21', 'ประกาศจากไฟล์เนื้อหา', '', '', '', true]));
   sheets.Config._data.filter(r => r[0] === 'AUTO_ANNOUNCE_TO').forEach(r => { r[1] = 'ทุกคน'; });
   const before = sent.line.length;
-  ctx.onContentEdit({ range: { getSheet: () => ann, getRow: () => ann._data.length, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
+  ctx.onContentEdit({ range: { getSheet: () => ann, getRow: () => ann._data.length, getColumn: () => 8, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
   ok(sent.line.slice(before).some(x => x.url.endsWith('/broadcast') && JSON.stringify(x.body).includes('ประกาศจากไฟล์เนื้อหา')), 'tick in content file broadcasts');
   G.doPost({ postData: { contents: JSON.stringify({ destination: 'x', events: [textEv('ติดต่อเรา')] }) }, parameter: { key: props.WEBHOOK_KEY } });
   ok(JSON.stringify(lastReply()).includes('09:00–15:00'), 'content edit visible without main-file onEdit');
@@ -618,9 +623,29 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   const ap = { nameTh: 'สมชาย ศิษย์เก่า', program: 'MBA ภาคปกติ', cohort: 'จบปี 2560', consent: true };
   ok(api('alumniApply', { profile: ap }).error === 'alumni_contact', 'alumni needs one of id/email/phone');
   ok(api('alumniApply', { profile: { ...ap, email: 'not-an-email' } }).error === 'email', 'bad email rejected');
+  // default: ยืนยันอัตโนมัติ ไม่ต้องรอแอดมิน
+  verifyAs = { sub: 'U_auto', name: 'Auto' };
+  b0 = sent.line.length;
+  r = api('alumniApply', { profile: { ...ap, nameTh: 'สมศรี จบแล้ว', email: 'somsri@hotmail.com' } });
+  ok(r.ok && r.state === 'alumni' && api('status').state === 'alumni', 'alumni auto-confirmed by default');
+  const autoRow = G.readRows_('Students').find(x => x.line_user_id === 'U_auto');
+  ok(autoRow.status === 'ศิษย์เก่า' && autoRow.verified_at && /ยืนยันศิษย์เก่าอัตโนมัติ/.test(autoRow.note), 'auto row saved as ศิษย์เก่า');
+  ok(!sent.line.slice(b0).some(x => x.url.endsWith('/multicast')), 'auto mode: admins not bothered');
+  ok(sent.line.slice(b0).some(x => x.body.to === 'U_auto' && /ยืนยันศิษย์เก่า MBA เรียบร้อย/.test(JSON.stringify(x.body))), 'auto mode: alumnus welcomed in chat');
+  ok(sheets.Log._data.some(r => r[1] === 'alumni_auto' && r[2] === 'U_auto'), 'auto confirm logged');
+  // staff marks a fake as ไม่อนุมัติ → re-apply waits for admin even in auto mode
+  { const stH = sheets.Students._data[0]; const ri = sheets.Students._data.findIndex(x => x.includes('U_auto')); sheets.Students._data[ri][stH.indexOf('สถานะ')] = 'ไม่อนุมัติ'; }
+  b0 = sent.line.length;
+  ok(api('alumniApply', { profile: { ...ap, nameTh: 'สมศรี จบแล้ว', email: 'somsri@hotmail.com' } }).state === 'pending', 'rejected-by-staff cannot auto-confirm again');
+  ok(sent.line.slice(b0).some(x => x.url.endsWith('/multicast') && JSON.stringify(x.body).includes('adm:ok:U_auto')), 'admins asked to approve the re-apply');
+  // manual mode
+  const apRow = books[props.CONTENT_SHEET_ID]._sheets.Settings._data.find(r => r[0] === 'ALUMNI_APPROVAL');
+  ok(apRow && apRow[1] === 'อัตโนมัติ', 'ALUMNI_APPROVAL is a staff setting (content file Settings)');
+  apRow[1] = 'แอดมินอนุมัติ';
+  verifyAs = { sub: 'U_alum', name: 'Alum' };
   b0 = sent.line.length;
   r = api('alumniApply', { profile: { ...ap, phone: '089-111-2222', email: 'Somchai@Gmail.com', hint: 'IS เรื่องโลจิสติกส์ อ.ที่ปรึกษา ดร.เอ' } });
-  ok(r.ok && r.state === 'pending', 'alumni request accepted (gmail ok)');
+  ok(r.ok && r.state === 'pending', 'manual mode: alumni request pending (gmail ok)');
   const alumRow = G.readRows_('Students').find(x => x.line_user_id === 'U_alum');
   ok(alumRow.status === 'รออนุมัติ (ศิษย์เก่า)' && alumRow.email === 'somchai@gmail.com' && alumRow.phone === '0891112222' && /ข้อมูลช่วยยืนยัน: IS/.test(alumRow.note), 'pending row saved');
   const notify = sent.line.slice(b0).find(x => x.url.endsWith('/multicast'));
@@ -630,6 +655,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(/รอเจ้าหน้าที่/.test(lastReply().messages[0].text), 'pending: schedule locked');
   hook([pbEv('adm:pending', 'U_admin')], props.WEBHOOK_KEY);
   ok(JSON.stringify(lastReply()).includes('สมชาย ศิษย์เก่า') && JSON.stringify(lastReply()).includes('ดร.เอ'), 'admin pending list shows request + hint');
+  hook([pbEv('adm:ok:U_auto', 'U_admin')], props.WEBHOOK_KEY);
   b0 = sent.line.length;
   hook([pbEv('adm:ok:U_alum', 'U_admin')], props.WEBHOOK_KEY);
   ok(G.readRows_('Students').find(x => x.line_user_id === 'U_alum').status === 'ศิษย์เก่า', 'approved → ศิษย์เก่า');
@@ -654,9 +680,9 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(api('alumniApply', { profile: { ...ap, nameTh: 'คนไม่ใช่', studentId: '5512345' } }).error === 'limit', 'alumni requests limited per day');
 
   // --- audience: alumni-only announcement ---
-  ok(ann._data[0].indexOf('ส่งถึง') > 0, 'setup added ส่งถึง column to content file');
-  const audCol = ann._data[0].indexOf('ส่งถึง');
-  const annRow = (title, aud) => { const r = ['2026-12-25', title, 'ละเอียด', '', '', true, '', '']; r[audCol] = aud; return r; };
+  const H = ann._data[0];
+  ok(H.indexOf('ส่งนักศึกษาปัจจุบัน') === 5 && H.indexOf('ส่งศิษย์เก่า') === 6 && H.indexOf('แสดง') === 7 && H.indexOf('ส่งถึง') < 0, 'content file: two audience ticks before แสดง');
+  const annRow = (title, aud) => { const r = ['2026-12-25', title, 'ละเอียด', '', '', aud !== 'ศิษย์เก่า', aud !== 'นักศึกษาปัจจุบัน', true, '', '']; return r; };
   ann._data.push(annRow('งานคืนสู่เหย้าศิษย์เก่า', 'ศิษย์เก่า'), annRow('สอบกลางภาค', 'นักศึกษาปัจจุบัน'));
   hook([textEv('ประกาศคณะฯ', 'U_alum')], props.WEBHOOK_KEY);
   let t = JSON.stringify(lastReply());
@@ -664,12 +690,12 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   hook([textEv('ประกาศคณะฯ', 'U_alice')], props.WEBHOOK_KEY);
   t = JSON.stringify(lastReply());
   ok(!t.includes('งานคืนสู่เหย้าศิษย์เก่า') && t.includes('สอบกลางภาค'), 'students do not see alumni-only news');
-  ann._data[ann._data.length - 2][5] = false; ann._data[ann._data.length - 1][5] = false;
+  ann._data[ann._data.length - 2][7] = false; ann._data[ann._data.length - 1][7] = false;
   ann._data.push(annRow('สัมมนาศิษย์เก่า', 'ศิษย์เก่า'));
   b0 = sent.line.length;
-  ctx.onContentEdit({ range: { getSheet: () => ann, getRow: () => ann._data.length, getColumn: () => 6, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
+  ctx.onContentEdit({ range: { getSheet: () => ann, getRow: () => ann._data.length, getColumn: () => 8, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
   let call = sent.line.slice(b0).filter(x => /multicast|broadcast/.test(x.url));
-  ok(call.length === 1 && call[0].url.endsWith('/multicast') && call[0].body.to.join() === 'U_alum', 'tick with ส่งถึง=ศิษย์เก่า → multicast to alumni only (not broadcast)');
+  ok(call.length === 1 && call[0].url.endsWith('/multicast') && call[0].body.to.slice().sort().join() === 'U_alum,U_auto', 'tick with ส่งถึง=ศิษย์เก่า → multicast to alumni only (not broadcast)');
 
   // --- admin announcement from phone: title → detail → photo → audience → preview → send ---
   hook([pbEv('adm:new', 'U_admin')], props.WEBHOOK_KEY);
@@ -683,15 +709,15 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(/4\/4/.test(lastReply().messages[0].text) && JSON.parse(cache['adm:U_admin']).image.startsWith('https://lh3.googleusercontent.com/d/'), 'photo saved to Drive → image link');
   hook([pbEv('adm:aud:alumni', 'U_admin')], props.WEBHOOK_KEY);
   const pv = lastReply().messages;
-  ok(pv[0].type === 'image' && /=w480$/.test(pv[0].previewImageUrl) && pv[1].type === 'flex' && /ศิษย์เก่า 1 คน/.test(pv[2].text), 'preview: full image + text + audience count');
+  ok(pv[0].type === 'image' && /=w480$/.test(pv[0].previewImageUrl) && pv[1].type === 'flex' && /ศิษย์เก่า 2 คน/.test(pv[2].text), 'preview: full image + text + audience count');
   b0 = sent.line.length;
   const evBefore = ev().length;
   hook([pbEv('adm:send', 'U_admin')], props.WEBHOOK_KEY);
   call = sent.line.slice(b0).filter(x => /multicast|broadcast/.test(x.url));
-  ok(call.length === 1 && call[0].body.to.join() === 'U_alum' && call[0].body.messages[0].type === 'image', 'sent to alumni with picture first');
-  ok(/ส่งแล้ว ✅ ถึงศิษย์เก่าที่ยืนยันแล้ว 1 คน/.test(lastReply().messages[0].text), 'admin gets confirmation');
+  ok(call.length === 1 && call[0].body.to.slice().sort().join() === 'U_alum,U_auto' && call[0].body.messages[0].type === 'image', 'sent to alumni with picture first');
+  ok(/ส่งแล้ว ✅ ถึงศิษย์เก่าที่ยืนยันแล้ว 2 คน/.test(lastReply().messages[0].text), 'admin gets confirmation');
   const saved = G.readRows_('Announcements').find(x => x.title === 'งานรวมรุ่น MBA 2570');
-  ok(saved && saved.audience === 'ศิษย์เก่า' && /^LINE: Staff/.test(saved.source) && /ศิษย์เก่าที่ยืนยันแล้ว/.test(saved.sent_at) && truthy(saved.show), 'saved in Announcements with audience/source/sent stamp');
+  ok(saved && saved.aud_alumni === true && saved.aud_students === false && /^LINE: Staff/.test(saved.source) && /ศิษย์เก่าที่ยืนยันแล้ว/.test(saved.sent_at) && truthy(saved.show), 'saved in Announcements with audience/source/sent stamp');
   ok(ev().slice(evBefore).every(r => r[2] === 'แอดมิน' && r[5] === ''), 'admin activity logged without draft text');
   hook([pbEv('adm:send', 'U_admin')], props.WEBHOOK_KEY);
   ok(/หมดเวลา/.test(lastReply().messages[0].text), 'double tap send does not resend');
@@ -712,7 +738,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   hook([pbEv('adm:hide:2:ชื่ออื่น', 'U_admin')], props.WEBHOOK_KEY);
   ok(/ถูกย้ายหรือแก้ไข/.test(lastReply().messages[0].text), 'stale hide refused');
   hook([pbEv('adm:stats', 'U_admin')], props.WEBHOOK_KEY);
-  ok(/สถิติ 7 วัน/.test(lastReply().messages[0].text) && /ศิษย์เก่า 1/.test(lastReply().messages[0].text), 'stats in LINE');
+  ok(/สถิติ 7 วัน/.test(lastReply().messages[0].text) && /ศิษย์เก่า 2/.test(lastReply().messages[0].text), 'stats in LINE');
 
   // --- Drive folder: picture shows directly in LINE ---
   ok(ctx.driveImageUrl_({ getId: () => 'P1', getMimeType: () => 'application/pdf', getSharingAccess: () => 'ANYONE_WITH_LINK' }) === 'https://lh3.googleusercontent.com/d/P1=w1200', 'link-shared PDF → first-page picture');
@@ -732,9 +758,9 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(D && ['สรุป', 'รายวัน', 'เมนูที่ใช้', 'คำถามยอดนิยม', 'คำถามที่ตอบไม่ได้', 'กลุ่มผู้ใช้'].every(n => D.getSheetByName(n)) && !D.getSheetByName('Sheet1'), 'dashboard tabs created');
   ok(!sheets.Events._data.some(r => r[1] === 'oldoldoldold'), 'events older than 1 year purged');
   const dash = JSON.stringify(Object.values(D._sheets).map(x => x._data));
-  ok(!/U_alice|U_alum|U_admin|สมชาย|somchai|0891112222|081-234-5678/.test(dash), 'dashboard has no personal data');
+  ok(!/U_alice|U_alum|U_auto|U_admin|สมชาย|สมศรี|somsri|somchai|0891112222|081-234-5678/.test(dash), 'dashboard has no personal data');
   ok(D._sheets['รายวัน']._data.length === 31 && D._sheets['เมนูที่ใช้']._data.length === 16, 'fixed-size chart ranges');
-  ok(D._sheets['สรุป']._data.some(r => r[0] === 'เพื่อนใน LINE OA ทั้งหมด (เมื่อวาน)' && r[1] === 120) && D._sheets['สรุป']._data.some(r => r[0] === 'ศิษย์เก่าที่ยืนยันแล้ว' && r[1] === 1), 'KPIs: friends + alumni');
+  ok(D._sheets['สรุป']._data.some(r => r[0] === 'เพื่อนใน LINE OA ทั้งหมด (เมื่อวาน)' && r[1] === 120) && D._sheets['สรุป']._data.some(r => r[0] === 'ศิษย์เก่าที่ยืนยันแล้ว' && r[1] === 2), 'KPIs: friends + alumni');
   ok(D._sheets['คำถามที่ตอบไม่ได้']._data.some(r => /\[ตัวเลข\]/.test(r[0])), 'unanswered questions listed (masked)');
   ok(D._sheets['สรุป']._charts.length === 3 && trig.filter(x => x.getHandlerFunction() === 'refreshDashboard' && x.h === 1).length === 1, '3 charts + hourly trigger');
   ctx.openDashboard();
@@ -752,5 +778,51 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   r = api('verifyOtp', { email: 'rej.student@ubu.ac.th', code: codeFromMail(), profile: { ...profile, studentId: '6600000001' }, photo });
   ok(r.ok && r.state === 'verified' && api('status').state === 'verified', 'pending/rejected alumni can verify as current student');
   verifyAs = { sub: 'U_alice', name: 'Alice' };
+
+  // --- staff grant LINE admin from the content file (Admins tab) ---
+  const CB = books[props.CONTENT_SHEET_ID];
+  const adm = CB._sheets.Admins;
+  ctx.setConfigValue_('ADMIN_LINE_IDS', 'U_admin');
+  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
+  const code = (/รหัส (\d{6})/.exec(lastReply().messages[0].text) || [])[1];
+  ok(code && /แท็บ Admins/.test(lastReply().messages[0].text), 'non-admin gets a 6-digit code + where to ask');
+  let ar = adm._data.findIndex(x => x[2] === code);
+  ok(ar > 0 && adm._data[ar][1] === 'Staff staff2' && adm._data[ar][3] === false, 'request row in content Admins tab (name + code, unticked)');
+  ok(!JSON.stringify(adm._data).includes('U_staff2'), 'LINE userId not written to the staff sheet');
+  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
+  ok(adm._data.filter(x => x[2] === code).length === 1 && (/รหัส (\d{6})/.exec(lastReply().messages[0].text) || [])[1] === code, 'repeat request keeps one row + same code');
+  const admEdit = row => ctx.onContentEdit({ range: { getSheet: () => adm, getRow: () => row, getColumn: () => 4, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
+  b0 = sent.line.length;
+  adm._data[ar][3] = true; admEdit(ar + 1);
+  ok(G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2') && /เป็นผู้ดูแลแล้ว/.test(adm._data[ar][4]), 'tick อนุญาต → LINE admin');
+  ok(sent.line.slice(b0).some(x => x.body.to === 'U_staff2' && /คุณเป็นผู้ดูแล/.test(JSON.stringify(x.body))), 'new admin told in chat');
+  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
+  ok(lastReply().messages[0].altText === 'เมนูผู้ดูแล UBS MBA', 'ticked staff gets admin menu');
+  ok(G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_admin'), 'existing admins kept');
+  adm._data[ar][3] = false; admEdit(ar + 1);
+  ok(!G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2') && G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_admin') && /ปิดสิทธิ์/.test(adm._data[ar][4]), 'untick → admin removed, others kept');
+  adm._data.push(['', 'ปลอม', '999999', true, '']); admEdit(adm._data.length);
+  ok(/ไม่พบรหัส/.test(adm._data[adm._data.length - 1][4]) && !/999999/.test(G.getConfig_().ADMIN_LINE_IDS), 'unknown code does nothing');
+  ctx.onContentEdit({ range: { getSheet: () => adm, getRow: () => ar + 1, getColumn: () => 2, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
+  ok(!G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2'), 'editing other columns does not change rights');
+  for (let i = 0; i < 40; i++) hook([textEv('แอดมิน', 'U_spam' + i)], props.WEBHOOK_KEY);
+  ok(adm._data.filter(x => x[3] === false).length <= 30, 'pending admin requests capped (anti-spam)');
+
+  // --- live sheet migration: "ส่งถึง" dropdown → two ticks before แสดง ---
+  const legacy = makeSheet('Announcements', {});
+  legacy._data.push(['วันที่', 'หัวข้อ', 'รายละเอียด', 'ลิงก์', 'ลิงก์รูป (https)', 'แสดง', 'ส่งเข้า LINE เมื่อ', 'ที่มา (ไฟล์ Drive)', 'ส่งถึง'],
+    ['2026-12-01', 'ก', '', '', '', true, 'x', '', 'ศิษย์เก่า'], ['2026-12-02', 'ข', '', '', '', false, '', '', 'ทุกคน'], ['2026-12-03', 'ค', '', '', '', true, '', '', '']);
+  ok(ctx.ensureAudienceCols_(legacy) === true, 'legacy sheet migrated');
+  const LH = legacy._data[0];
+  ok(LH.indexOf('ส่งนักศึกษาปัจจุบัน') === 5 && LH.indexOf('ส่งศิษย์เก่า') === 6 && LH.indexOf('แสดง') === 7 && LH.indexOf('ส่งถึง') < 0, 'ticks inserted before แสดง, ส่งถึง removed');
+  ok(JSON.stringify(legacy._data.slice(1).map(x => [x[5], x[6], x[7]])) === JSON.stringify([[false, true, true], [true, true, false], [false, false, true]]), 'old choices converted, แสดง kept');
+  ok(ctx.ensureAudienceCols_(legacy) === false && legacy._data[0].length === LH.length, 'migration is idempotent');
+
+  // --- upgrade puts ALUMNI_APPROVAL in the staff Settings tab ---
+  const setD = CB._sheets.Settings._data;
+  for (let i = setD.length - 1; i >= 0; i--) if (setD[i][0] === 'ALUMNI_APPROVAL') setD.splice(i, 1);
+  for (let i = sheets.Config._data.length - 1; i >= 0; i--) if (sheets.Config._data[i][0] === 'ALUMNI_APPROVAL') sheets.Config._data.splice(i, 1);
+  const upMsg = ctx.upgradeAlumniDashboard();
+  ok(setD.some(r => r[0] === 'ALUMNI_APPROVAL' && r[1] === 'อัตโนมัติ') && !sheets.Config._data.some(r => r[0] === 'ALUMNI_APPROVAL') && /แท็บ Settings/.test(upMsg), 'upgrade adds ALUMNI_APPROVAL to content Settings');
 }
 console.log('PASS', n, 'checks');
