@@ -1,4 +1,4 @@
-/* UBS MBA – LIFF: ยืนยันตัวตนนักศึกษาด้วยอีเมล @ubu.ac.th + บัตรนักศึกษา */
+/* UBS MBA – LIFF: ยืนยันตัวตนนักศึกษาด้วยอีเมล @ubu.ac.th + บัตรนักศึกษา / ศิษย์เก่าส่งคำขอให้เจ้าหน้าที่อนุมัติ */
 (function () {
   const CFG = window.APP_CONFIG || {};
   const params = new URLSearchParams(location.search);
@@ -21,8 +21,24 @@
     clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600);
   }
   function busy(btn, on) { btn.disabled = on; btn.classList.toggle('busy', on); }
-  function fail(title, text) {
-    $('msgTitle').textContent = title; $('msgText').textContent = text || ''; show('msg');
+  let msgAction = null;
+  function message(icon, title, text, action) {
+    const ic = $('msgIcon');
+    ic.textContent = icon || '!';
+    ic.className = 'msg-icon' + (icon === '✓' ? ' ok' : icon === '⏳' ? ' wait' : '');
+    $('msgTitle').textContent = title; $('msgText').textContent = text || '';
+    msgAction = action ? action.run : null;
+    $('btnMsgAction').classList.toggle('hide', !action);
+    if (action) $('btnMsgAction').textContent = action.label;
+    show('msg');
+  }
+  function fail(title, text) { message('!', title, text); }
+  // เปิดจากลิงก์ "ศิษย์เก่า" (…?as=alumni) → ไปฟอร์มศิษย์เก่าเลย
+  function wantsAlumni() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('as') === 'alumni') return true;
+    const st = q.get('liff.state') || '';
+    return /(^|[?&])as=alumni(&|$)/.test(decodeURIComponent(st));
   }
   function close() { if (!MOCK && window.liff && liff.isInClient()) liff.closeWindow(); else history.back(); }
 
@@ -55,9 +71,18 @@
     }
   }
 
+  function alumniLine(a) {
+    return [a && a.nameTh, a && a.program, a && a.cohort].filter(Boolean).join(' · ');
+  }
   function render() {
     if (status.state === 'verified') { showCard(status.card, false); loadPhoto(status.card); return; }
     if (status.state === 'revoked') return fail('บัตรถูกระงับ', 'บัญชีนี้ถูกระงับการใช้งาน กรุณาติดต่อเจ้าหน้าที่หลักสูตร MBA');
+    if (status.state === 'alumni') return message('✓', 'ยืนยันศิษย์เก่าแล้ว', alumniLine(status.alumni) + '\nข่าวกิจกรรมรวมรุ่นและสัมมนาจะส่งมาทางแชท LINE');
+    if (status.state === 'pending') return message('⏳', 'ส่งคำขอแล้ว รอเจ้าหน้าที่ตรวจสอบ', alumniLine(status.alumni) + '\nระบบจะแจ้งผลทางแชท LINE (ปิดหน้านี้ได้เลย)',
+      { label: 'แก้ไขข้อมูลคำขอ', run: () => openAlumni(status.alumni) });
+    if (status.state === 'rejected') return message('!', 'ยังยืนยันศิษย์เก่าไม่ได้', 'ข้อมูลที่ส่งมายังตรวจสอบไม่ได้ ลองส่งใหม่พร้อมข้อมูลช่วยยืนยันเพิ่มเติม หรือติดต่อเจ้าหน้าที่',
+      { label: 'ส่งคำขอใหม่', run: () => openAlumni(null) });
+    if (wantsAlumni()) return openAlumni(null);
     fillForm(null);
     show('form');
   }
@@ -215,6 +240,53 @@
   });
   $('btnBack').addEventListener('click', () => show('form'));
 
+  /* ---------------- alumni ---------------- */
+  function openAlumni(a) {
+    const sel = $('aProgram');
+    sel.textContent = '';
+    [''].concat(status.programs || []).forEach(p => {
+      const o = document.createElement('option'); o.value = p; o.textContent = p || '— เลือกหลักสูตร —'; sel.appendChild(o);
+    });
+    $('aConsentText').textContent = status.consent || 'ยินยอมให้เก็บและใช้ข้อมูลเพื่อยืนยันตัวตน';
+    if (a) { $('aName').value = a.nameTh || ''; sel.value = a.program || ''; $('aCohort').value = a.cohort || ''; }
+    $('aErr').textContent = '';
+    show('alumni');
+  }
+
+  document.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
+    if (b.classList.contains('on')) return;
+    if (b.dataset.go === 'alumni') openAlumni(null);
+    else { fillForm(status.card || null); show('form'); }
+  }));
+
+  $('fa').addEventListener('submit', async e => {
+    e.preventDefault();
+    const p = {
+      nameTh: $('aName').value.trim(), program: $('aProgram').value, cohort: $('aCohort').value.trim(),
+      studentId: $('aStudentId').value.replace(/\s/g, ''), phone: $('aPhone').value.trim(), email: $('aEmail').value.trim().toLowerCase(),
+      hint: $('aHint').value.trim(), consent: $('aConsent').checked,
+    };
+    let err = '';
+    if (p.nameTh.length < 3) err = 'กรุณากรอกชื่อ-นามสกุล';
+    else if (!p.program) err = 'กรุณาเลือกหลักสูตรที่จบ';
+    else if (!p.cohort) err = 'กรุณากรอกรุ่น หรือปีที่จบโดยประมาณ';
+    else if (!p.studentId && !p.phone && !p.email) err = 'กรุณากรอกอย่างน้อย 1 อย่าง: รหัสนักศึกษา เบอร์โทร หรืออีเมล';
+    else if (p.studentId && !/^\d{5,13}$/.test(p.studentId)) err = 'รหัสนักศึกษาต้องเป็นตัวเลข (ถ้าจำไม่ได้ เว้นว่างไว้)';
+    else if (p.email && !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(p.email)) err = 'รูปแบบอีเมลไม่ถูกต้อง';
+    else if (!p.consent) err = 'กรุณาติ๊กยอมรับเงื่อนไขการใช้ข้อมูล';
+    $('aErr').textContent = err;
+    if (err) return;
+    const btn = $('btnAlumni'); busy(btn, true);
+    try {
+      const out = await api('alumniApply', { profile: p });
+      status.state = out.state; status.alumni = out.alumni;
+      render();
+    } catch (er) {
+      $('aErr').textContent = er.message;
+    } finally { busy(btn, false); }
+  });
+  $('btnMsgAction').addEventListener('click', () => { if (msgAction) msgAction(); });
+
   /* ---------------- card ---------------- */
   function showCard(c, fresh) {
     $('okBanner').classList.toggle('hide', !fresh);
@@ -245,7 +317,10 @@
     const base = { ok: true, domains: ['ubu.ac.th'], programs: ['MBA ภาคปกติ', 'MBA โลจิสติกส์'], consent: 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น' };
     const sample = { cardNo: 'MBA69-0001', nameTh: 'สมหญิง ใจดี', nameEn: 'Somying Jaidee', studentId: '6612345678', program: 'MBA โลจิสติกส์', programCode: 'MBA LOGISTICS', cohort: '25', email: 'somying.j@ubu.ac.th', phone: '0812345678', verifiedAt: '2026-12-02 15:04:00', photo: '' };
     return wait(400).then(() => {
-      if (action === 'status') return Object.assign(base, params.get('mock') === 'verified' ? { state: 'verified', card: sample } : { state: 'new' });
+      const alum = { nameTh: 'สมชาย ใจดี', program: 'MBA ภาคปกติ', cohort: 'จบปี 2560' };
+      const mk = params.get('mock');
+      if (action === 'status') return Object.assign(base, mk === 'verified' ? { state: 'verified', card: sample } : /^(alumni|pending|rejected)$/.test(mk) ? { state: mk, alumni: alum } : { state: 'new' });
+      if (action === 'alumniApply') return { ok: true, state: 'pending', alumni: { nameTh: d.profile.nameTh, program: d.profile.program, cohort: d.profile.cohort } };
       if (action === 'requestOtp') return { ok: true, email: d.email, cooldown: 60 };
       if (action === 'verifyOtp') {
         if (d.code !== '123456') { const e = new Error('รหัสไม่ถูกต้อง (กรอกได้อีก 4 ครั้ง)'); e.code = 'otp_wrong'; throw e; }

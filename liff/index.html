@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>บัตรประจำตัวนักศึกษา · UBS MBA</title>
+<title>ยืนยันตัวตน · UBS MBA</title>
 <link rel="icon" href="assets/ubs-logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -24,6 +24,10 @@
 
   <!-- step 1: form -->
   <section id="v-form" class="view">
+    <div class="seg" role="tablist" aria-label="ประเภทผู้ใช้">
+      <button type="button" role="tab" data-go="form" class="on" aria-selected="true">นักศึกษาปัจจุบัน</button>
+      <button type="button" role="tab" data-go="alumni" aria-selected="false">ศิษย์เก่า (จบแล้ว)</button>
+    </div>
     <h1>ยืนยันตัวตนนักศึกษา</h1>
     <p class="muted">กรอกข้อมูลและใช้อีเมลมหาวิทยาลัย <b class="dom">@ubu.ac.th</b> เพื่อรับบัตรประจำตัวนักศึกษาใน LINE</p>
     <form id="f" novalidate>
@@ -45,6 +49,31 @@
       <p class="err" id="formErr"></p>
       <button class="btn gold" id="btnSend" type="submit">ส่งรหัสยืนยันไปที่อีเมล</button>
       <button class="btn ghost hide" id="btnCancelEdit" type="button">ยกเลิกการแก้ไข</button>
+    </form>
+  </section>
+
+  <!-- alumni: กรอกเท่าที่จำได้ → เจ้าหน้าที่อนุมัติใน LINE -->
+  <section id="v-alumni" class="view">
+    <div class="seg" role="tablist" aria-label="ประเภทผู้ใช้">
+      <button type="button" role="tab" data-go="form" aria-selected="false">นักศึกษาปัจจุบัน</button>
+      <button type="button" role="tab" data-go="alumni" class="on" aria-selected="true">ศิษย์เก่า (จบแล้ว)</button>
+    </div>
+    <h1>ยืนยันตัวตนศิษย์เก่า MBA</h1>
+    <p class="muted">กรอกเท่าที่จำได้ เจ้าหน้าที่จะตรวจสอบแล้วแจ้งผลทางแชท LINE — ยืนยันแล้วจะได้รับข่าวกิจกรรมรวมรุ่นและสัมมนา</p>
+    <form id="fa" novalidate>
+      <div class="field"><label for="aName">ชื่อ-นามสกุล (ภาษาไทย) *</label><input id="aName" autocomplete="name" placeholder="เช่น สมชาย ใจดี" required></div>
+      <div class="field"><label for="aProgram">หลักสูตรที่จบ *</label><select id="aProgram" required></select></div>
+      <div class="field"><label for="aCohort">รุ่น หรือ ปีที่จบ (โดยประมาณ) *</label><input id="aCohort" placeholder="เช่น รุ่น 12 หรือ จบปี 2560" required></div>
+      <p class="hint">กรอกอย่างน้อย 1 อย่างที่จำได้ <span>(ไม่ต้องครบทุกช่อง)</span></p>
+      <div class="row2">
+        <div class="field"><label for="aStudentId">รหัสนักศึกษา</label><input id="aStudentId" inputmode="numeric" placeholder="ถ้าจำได้"></div>
+        <div class="field"><label for="aPhone">เบอร์โทร</label><input id="aPhone" type="tel" inputmode="tel" placeholder="08x-xxx-xxxx"></div>
+      </div>
+      <div class="field"><label for="aEmail">อีเมล (อีเมลไหนก็ได้)</label><input id="aEmail" type="email" inputmode="email" autocomplete="email" placeholder="name@gmail.com"></div>
+      <div class="field"><label for="aHint">ข้อมูลช่วยยืนยัน (ไม่บังคับ)</label><textarea id="aHint" rows="2" maxlength="300" placeholder="เช่น ชื่ออาจารย์ที่ปรึกษา หัวข้อ IS หรือเพื่อนร่วมรุ่น"></textarea></div>
+      <label class="consent"><input type="checkbox" id="aConsent"><span id="aConsentText"></span></label>
+      <p class="err" id="aErr"></p>
+      <button class="btn gold" id="btnAlumni" type="submit">ส่งคำขอยืนยันศิษย์เก่า</button>
     </form>
   </section>
 
@@ -94,6 +123,7 @@
     <div class="msg-icon" id="msgIcon">!</div>
     <h1 id="msgTitle"></h1>
     <p class="muted" id="msgText"></p>
+    <button class="btn gold hide" id="btnMsgAction" type="button"></button>
     <button class="btn ghost" id="btnMsgClose">ปิด</button>
   </section>
 </main>
