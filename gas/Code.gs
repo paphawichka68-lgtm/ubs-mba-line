@@ -46,7 +46,6 @@ const TABLES = {
     ['documents_url', 'ลิงก์เอกสาร (ถ้าแยกตามหลักสูตร)'], ['show', 'แสดง']],
   Announcements: [['date', 'วันที่'], ['title', 'หัวข้อ'], ['detail', 'รายละเอียด'], ['link', 'ลิงก์'], ['image', 'ลิงก์รูป (https)'],
     ['aud_students', 'ส่งนักศึกษาปัจจุบัน'], ['aud_alumni', 'ส่งศิษย์เก่า'], ['show', 'แสดง'], ['sent_at', 'ส่งเข้า LINE เมื่อ'], ['source', 'ที่มา (ไฟล์ Drive)']],
-  Admins: [['requested_at', 'วันที่ขอ'], ['line_name', 'ชื่อ LINE'], ['code', 'รหัสยืนยัน'], ['allow', 'อนุญาต'], ['note', 'สถานะ']],
   Contacts: [['name', 'ชื่อ'], ['role', 'ตำแหน่ง'], ['phone', 'เบอร์โทร'], ['line_id', 'LINE ID'], ['email', 'อีเมล'], ['show', 'แสดง']],
   Config: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
   Settings: [['key', 'คีย์'], ['value', 'ค่า'], ['desc', 'คำอธิบาย']],
@@ -75,7 +74,7 @@ const CONFIG_DEFAULTS = [
   ['OFFICE_MAP_URL', '', 'ลิงก์ Google Maps'],
   ['MAIL_SENDER_NAME', 'UBS MBA', 'ชื่อผู้ส่งอีเมลรหัสยืนยัน'],
   ['AUTO_ANNOUNCE_TO', 'ทุกคน', 'ติ๊ก "แสดง" ในแท็บ Announcements แล้วส่งเข้า LINE อัตโนมัติถึง: ทุกคน / นักศึกษา (เฉพาะที่ยืนยันแล้ว) / ปิด — ถ้าแถวไหนติ๊ก "ส่งนักศึกษาปัจจุบัน" / "ส่งศิษย์เก่า" ไว้ จะส่งตามนั้นแทน'],
-  ['ADMIN_LINE_IDS', '', 'ผู้ดูแลที่สั่งงานผ่าน LINE ได้ (ส่งประกาศ/อนุมัติศิษย์เก่า/ดูสถิติ) — เจ้าหน้าที่ติ๊ก "อนุญาต" ในแท็บ Admins ของไฟล์เนื้อหา หรือเมนู 👤 เพิ่มผู้ดูแล LINE'],
+  ['ADMIN_LINE_IDS', '', 'ผู้ดูแลที่สั่งงานผ่าน LINE ได้ (ส่งประกาศ/อนุมัติศิษย์เก่า/ดูสถิติ) — เพิ่มจากเมนู 👤 เพิ่มผู้ดูแล LINE'],
   ['ALUMNI_APPROVAL', 'อัตโนมัติ', 'ศิษย์เก่ากรอกฟอร์มแล้ว: อัตโนมัติ (ยืนยันทันที ไม่ต้องรอแอดมิน) / แอดมินอนุมัติ (ส่งปุ่มอนุมัติให้ผู้ดูแลใน LINE) — คนที่เจ้าหน้าที่เปลี่ยนสถานะเป็น "ไม่อนุมัติ" ถ้าส่งใหม่ต้องรอแอดมินอนุมัติเสมอ'],
   ['FALLBACK_REPLY', 'TRUE', 'TRUE = ตอบอัตโนมัติเมื่อไม่พบคำตอบ (ไม่เกิน 1 ครั้ง/6 ชม./คน)'],
   ['CONSENT_TEXT', 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาและศิษย์เก่าหลักสูตร MBA ผ่าน LINE Official Account และยินยอมให้บันทึกประวัติการใช้งานแชท (ข้อความที่พิมพ์และเมนูที่กด) แบบไม่ระบุตัวตน เพื่อปรับปรุงบริการ โดยเก็บไว้ไม่เกิน 1 ปี', 'ข้อความขอความยินยอม (PDPA) บนหน้ายืนยันตัวตน'],
@@ -84,9 +83,8 @@ const CONFIG_DEFAULTS = [
 const LEGACY_CONSENT = 'ข้าพเจ้ายินยอมให้คณะบริหารศาสตร์ มหาวิทยาลัยอุบลราชธานี เก็บและใช้ข้อมูลชื่อ รหัสนักศึกษา อีเมล เบอร์โทร รูปถ่าย และบัญชี LINE ของข้าพเจ้า เพื่อยืนยันตัวตนและให้บริการนักศึกษาหลักสูตร MBA ผ่าน LINE Official Account เท่านั้น';
 
 // ไฟล์เนื้อหา (แชร์ให้เจ้าหน้าที่): แท็บเหล่านี้ + ค่าในแท็บ Settings ที่อยู่ใน CONTENT_KEYS เท่านั้น
-// Admins = คนที่พิมพ์ "แอดมิน" ในแชท — เจ้าหน้าที่ติ๊ก "อนุญาต" เพื่อเปิดสิทธิ์ผู้ดูแล LINE (เก็บ LINE userId ไว้ใน Script properties ไม่ใช่ในชีต)
 // ค่าที่กระทบความปลอดภัย (โดเมนอีเมล, รูปแบบรหัส, ข้อความยินยอม, ผู้รับประกาศ ฯลฯ) อ่านจาก Config ของไฟล์หลักเสมอ
-const CONTENT_TABLES = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings', 'Admins'];
+const CONTENT_TABLES = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'];
 const CONTENT_KEYS = ['OFFICE_NAME', 'OFFICE_PLACE', 'OFFICE_HOURS', 'OFFICE_PHONE', 'OFFICE_EMAIL', 'OFFICE_MAP_URL',
   'SCHEDULE_URL', 'SCHEDULE_IMAGE_URL', 'DOCUMENTS_URL', 'NEWS_URL', 'ALUMNI_APPROVAL'];
 
@@ -767,11 +765,11 @@ function accessToken_() {
 
 function lineApi_(url, payload, method) {
   const token = accessToken_();
-  const res = UrlFetchApp.fetch(url, {
-    method: method || 'post', contentType: 'application/json', muteHttpExceptions: true,
-    headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(payload),
-  });
-  if (res.getResponseCode() !== 200) throw new Error('LINE API ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 500));
+  const opts = { method: method || 'post', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + token } };
+  if (payload !== undefined) { opts.contentType = 'application/json'; opts.payload = JSON.stringify(payload); }
+  const res = UrlFetchApp.fetch(url, opts);
+  const code = res.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error('LINE API ' + code + ': ' + res.getContentText().slice(0, 500));
   return res.getContentText() ? JSON.parse(res.getContentText()) : {};
 }
 
@@ -999,6 +997,7 @@ function onOpen() {
     .addItem('ส่งบัตรเข้าแชทอีกครั้ง (แถวที่เลือกในแท็บ Students)', 'resendCardForSelectedRow')
     .addItem('👤 เพิ่มผู้ดูแล LINE (คนที่พิมพ์ "แอดมิน" ในแชท)', 'addLineAdmin')
     .addItem('📊 อัปเดต Dashboard ตอนนี้', 'openDashboard')
+    .addItem('👥 อัปเดตกลุ่มเป้าหมายในแอป LINE OA ตอนนี้', 'syncLineAudiencesNow')
     .addSeparator()
     .addItem('⬆️ อัปเกรด: ศิษย์เก่า + ประกาศแยกกลุ่ม + Dashboard', 'upgradeAlumniDashboard')
     .addItem('🔒 แยกไฟล์เนื้อหาให้เจ้าหน้าที่ (PDPA)', 'splitContentSheet')
@@ -1018,7 +1017,6 @@ function setup() {
   const content = isSplit_() ? contentDb_() : ss;
   Object.keys(TABLES).forEach(name => {
     if (name === 'Settings' && !isSplit_()) return;
-    if (name === 'Admins') return; // ensureAdminsSheet_()
     const book = CONTENT_TABLES.indexOf(name) >= 0 ? content : ss;
     let sh = book.getSheetByName(name);
     const created = !sh;
@@ -1041,7 +1039,6 @@ function setup() {
     const sh = content.getSheetByName(n);
     sh.getRange(2, colOf_(sh, n, 'show'), 200, 1).insertCheckboxes();
   });
-  ensureAdminsSheet_();
   const first = ss.getSheets()[0];
   if (first && /^(Sheet1|ชีต1|แผ่น1)$/.test(first.getName()) && first.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(first);
 
@@ -1293,7 +1290,6 @@ function onAnnouncementEdit(e) {
 function onContentEdit(e) {
   bumpData_();
   onAnnouncementEdit(e);
-  onAdminsEdit_(e);
 }
 
 function installContentTrigger_() {
@@ -1460,7 +1456,7 @@ function splitContentSheet() {
   try {
     MEMO_ = {};
     const a = db_();
-    const moved = ['FAQ', 'Announcements', 'Contacts', 'Programs', 'Admins'];
+    const moved = ['FAQ', 'Announcements', 'Contacts', 'Programs'];
     b = SpreadsheetApp.create('UBS MBA LINE – เนื้อหา (แชร์ให้เจ้าหน้าที่แก้ได้)');
     moved.forEach(n => { const src = a.getSheetByName(n); if (src) src.copyTo(b).setName(n); });
 
@@ -1679,10 +1675,9 @@ function adminEntry_(ev, cfg) {
   if (isAdmin_(uid, cfg)) return [adminMenuMsg_()];
   const name = adminName_(uid);
   log_('admin_request', uid, name);
-  let code = '';
-  try { code = adminRequest_(uid, name); } catch (err) { log_('admin_request_error', '', String(err).slice(0, 300)); }
-  if (!code) return [textMsg_('เมนูนี้สำหรับเจ้าหน้าที่ผู้ดูแลเท่านั้น\n\nถ้าคุณเป็นเจ้าหน้าที่ กรุณาติดต่อผู้ดูแลระบบให้เปิดสิทธิ์')];
-  return [textMsg_('เมนูนี้สำหรับเจ้าหน้าที่ผู้ดูแลเท่านั้น\n\nถ้าคุณเป็นเจ้าหน้าที่: บอกรหัส ' + code + ' กับเจ้าหน้าที่ที่ดูแลชีต "UBS MBA LINE – เนื้อหา" ให้ติ๊ก "อนุญาต" ในแท็บ Admins (แถวรหัส ' + code + ')\nเปิดสิทธิ์แล้วระบบจะแจ้งในแชทนี้')];
+  const hours = str_(cfg.OFFICE_HOURS);
+  return [Object.assign(textMsg_('พิมพ์เรื่องที่ต้องการสอบถามทิ้งไว้ได้เลยครับ เจ้าหน้าที่ MBA จะตอบกลับในแชทนี้' + (hours ? '\n(เวลาทำการ ' + hours + ')' : '')),
+    quick_([['คำถามที่พบบ่อย', 'คำถามที่พบบ่อย'], ['ติดต่อเรา', 'ติดต่อเรา']]))];
 }
 
 function adminMenuMsg_() {
@@ -2084,6 +2079,7 @@ const padRows_ = (rows, n, w) => { const o = rows.slice(0, n); while (o.length <
 
 /** ทริกเกอร์รายชั่วโมง + เมนู: สรุปตัวเลขลงไฟล์ Dashboard (ไม่มีชื่อ/ข้อมูลติดต่อ) แล้วลบประวัติเกิน 1 ปี */
 function refreshDashboard() {
+  try { syncLineAudiences(); } catch (err) { log_('audience_error', '', String(err).slice(0, 300)); }
   purgeEvents_();
   const ss = dashboardBook_();
   const ev = readEvents_();
@@ -2227,7 +2223,6 @@ function addLineAdmin() {
   if (!pick) return ui.alert('หมายเลขไม่ถูกต้อง');
   setConfigValue_('ADMIN_LINE_IDS', cur.concat([str_(pick.user)]).join(','));
   log_('admin_added', str_(pick.user), str_(pick.detail));
-  try { markAdminRow_(str_(pick.user), true, 'เป็นผู้ดูแลแล้ว (เพิ่มจากไฟล์หลัก) ' + nowStr_()); } catch (err) { /* ไม่มีแท็บ Admins */ }
   try { push_(str_(pick.user), [textMsg_('✅ คุณเป็นผู้ดูแล UBS MBA LINE แล้ว\nพิมพ์ "แอดมิน" เพื่อเปิดเมนู: ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ')]); } catch (err) { /* ignore */ }
   ui.alert('เพิ่ม "' + (str_(pick.detail) || 'ผู้ดูแล') + '" เป็นผู้ดูแลแล้ว ✅');
 }
@@ -2246,7 +2241,6 @@ function upgradeAlumniDashboard() {
   studentValidation_(db_().getSheetByName('Students'));
   done.push('แท็บ Students: สถานะเพิ่ม ' + [STATUS_ALUMNI, STATUS_PENDING, STATUS_REJECTED].join(' / '));
   if (ensureAudienceCols_(sheetOf_('Announcements'))) done.push('แท็บ Announcements: ช่องติ๊ก "ส่งนักศึกษาปัจจุบัน" / "ส่งศิษย์เก่า" (ก่อนช่อง "แสดง")');
-  if (ensureAdminsSheet_().created) done.push('แท็บ Admins ในไฟล์เนื้อหา: คนที่พิมพ์ "แอดมิน" ขึ้นที่นี่ — ติ๊ก "อนุญาต" = เปิดสิทธิ์ผู้ดูแล LINE');
   ensureEventsSheet_();
   done.push('แท็บ Events: ประวัติการใช้งานแบบไม่ระบุตัวตน');
   const url = refreshDashboard();
@@ -2259,101 +2253,6 @@ function upgradeAlumniDashboard() {
   return msg;
 }
 
-/* ------------------- ผู้ดูแล LINE จากไฟล์เนื้อหา (แท็บ Admins) ------------------- */
-// ชีตเก็บแค่ชื่อ LINE + รหัส 6 หลัก; รหัส → LINE userId อยู่ใน Script properties (ADMIN_REQS)
-// เจ้าหน้าที่ติ๊ก "อนุญาต" เมื่อเพื่อนร่วมงานบอกรหัสตรงกับในแชท — กันคนนอกตั้งชื่อ LINE เลียนแบบ
-const ADMIN_NOTE = 'ติ๊ก = เปิดสิทธิ์ผู้ดูแล LINE (ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ ผ่านมือถือ)\nติ๊กเฉพาะเมื่อเจ้าหน้าที่คนนั้นบอกรหัสตรงกับที่ขึ้นในแชทของเขา\nเอาติ๊กออก = ปิดสิทธิ์';
-const ADMIN_PENDING_MAX = 30;
-
-function ensureAdminsSheet_() {
-  const book = bookOf_('Admins');
-  let sh = book.getSheetByName('Admins');
-  const created = !sh;
-  if (!sh) sh = book.insertSheet('Admins');
-  if (created || sh.getLastRow() === 0) {
-    const head = TABLES.Admins.map(p => p[1]);
-    sh.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0A1F5C').setFontColor('#FFFFFF');
-    sh.getRange(1, 4).setNote(ADMIN_NOTE);
-    sh.setFrozenRows(1);
-    sh.setColumnWidth(1, 150); sh.setColumnWidth(2, 220); sh.setColumnWidth(3, 110); sh.setColumnWidth(4, 90); sh.setColumnWidth(5, 280);
-  }
-  return { sh: sh, created: created };
-}
-
-function adminReqs_() { try { return JSON.parse(prop_('ADMIN_REQS') || '{}'); } catch (err) { return {}; } }
-
-function adminRequest_(uid, name) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return '';
-  try {
-    const sh = ensureAdminsSheet_().sh;
-    const reqs = adminReqs_();
-    let code = Object.keys(reqs).filter(c => reqs[c] === uid)[0];
-    const rows = readRows_('Admins');
-    const mine = code && rows.filter(r => str_(r.code) === code)[0];
-    if (mine) {
-      sh.getRange(mine._row, 1, 1, 2).setValues([[nowStr_(), safeCell_(name)]]);
-      return code;
-    }
-    if (rows.filter(r => !truthy_(r.allow)).length >= ADMIN_PENDING_MAX) return '';
-    if (!code) {
-      do { code = String(100000 + Math.floor(Math.random() * 900000)); } while (reqs[code]);
-      reqs[code] = uid;
-      PropertiesService.getScriptProperties().setProperty('ADMIN_REQS', JSON.stringify(reqs));
-    }
-    writeRow_('Admins', { requested_at: nowStr_(), line_name: name, code: code, allow: false, note: 'รอเปิดสิทธิ์ — ถามรหัสจากเจ้าตัวก่อนติ๊ก' });
-    try { sh.getRange(sh.getLastRow(), colOf_(sh, 'Admins', 'allow')).insertCheckboxes(); } catch (err) { /* ใช้ TRUE/FALSE ได้ */ }
-    return code;
-  } finally { lock.releaseLock(); }
-}
-
-function markAdminRow_(uid, on, note) {
-  const reqs = adminReqs_();
-  const code = Object.keys(reqs).filter(c => reqs[c] === uid)[0];
-  if (!code) return;
-  const sh = sheetOf_('Admins');
-  const row = readRows_('Admins').filter(r => str_(r.code) === code)[0];
-  if (!row) return;
-  sh.getRange(row._row, colOf_(sh, 'Admins', 'allow')).setValue(on);
-  sh.getRange(row._row, colOf_(sh, 'Admins', 'note')).setValue(note);
-}
-
-// ทริกเกอร์แก้ไขไฟล์เนื้อหา: ติ๊ก/เอาติ๊กออกในคอลัมน์ "อนุญาต" ของแท็บ Admins
-function onAdminsEdit_(e) {
-  const sh = e && e.range && e.range.getSheet();
-  if (!sh || sh.getName() !== 'Admins') return;
-  const allowCol = colOf_(sh, 'Admins', 'allow');
-  const r0 = e.range.getRow(), c0 = e.range.getColumn();
-  const r1 = r0 + e.range.getNumRows() - 1, c1 = c0 + e.range.getNumColumns() - 1;
-  if (r1 < 2 || allowCol < c0 || allowCol > c1) return;
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(20000)) return;
-  try {
-    const reqs = adminReqs_();
-    const cfgRow = readRows_('Config').filter(r => str_(r.key) === 'ADMIN_LINE_IDS')[0];
-    let ids = list_(cfgRow ? cfgRow.value : '');
-    const before = ids.join(',');
-    const noteCol = colOf_(sh, 'Admins', 'note');
-    const now = nowStr_();
-    readRows_('Admins').filter(r => r._row >= Math.max(r0, 2) && r._row <= r1).forEach(row => {
-      const uid = reqs[str_(row.code)];
-      if (!uid) { if (str_(row.code)) sh.getRange(row._row, noteCol).setValue('ไม่พบรหัสนี้ — ให้เจ้าตัวพิมพ์ "แอดมิน" ในแชทอีกครั้ง'); return; }
-      const on = truthy_(row.allow), has = ids.indexOf(uid) >= 0;
-      if (on && !has) {
-        ids.push(uid);
-        sh.getRange(row._row, noteCol).setValue('เป็นผู้ดูแลแล้ว ' + now);
-        log_('admin_added', uid, str_(row.line_name) + ' (ติ๊กในไฟล์เนื้อหา)');
-        try { push_(uid, [textMsg_('✅ คุณเป็นผู้ดูแล UBS MBA LINE แล้ว\nพิมพ์ "แอดมิน" เพื่อเปิดเมนู: ส่งประกาศ / อนุมัติศิษย์เก่า / ดูสถิติ')]); } catch (err) { log_('push_error', uid, String(err).slice(0, 300)); }
-      } else if (!on && has) {
-        ids = ids.filter(x => x !== uid);
-        sh.getRange(row._row, noteCol).setValue('ปิดสิทธิ์แล้ว ' + now);
-        log_('admin_removed', uid, str_(row.line_name) + ' (เอาติ๊กออกในไฟล์เนื้อหา)');
-      }
-    });
-    if (ids.join(',') !== before) setConfigValue_('ADMIN_LINE_IDS', ids.join(','));
-  } finally { lock.releaseLock(); }
-}
-
 // เพิ่มแถวค่าตั้งค่าที่ยังไม่มี (ค่าที่เจ้าหน้าที่แก้ได้ → แท็บ Settings ของไฟล์เนื้อหา)
 function ensureSettingRow_(key) {
   const d = CONFIG_DEFAULTS.filter(r => r[0] === key)[0];
@@ -2363,4 +2262,103 @@ function ensureSettingRow_(key) {
   sheetOf_(table).appendRow(d.slice());
   bumpData_();
   return true;
+}
+
+/* ========== กลุ่มเป้าหมายในแอป LINE OA (เลือกผู้รับตอนสร้างบรอดแคสต์ในแอป/เว็บ LINE OA) ========== */
+// บอทอัปโหลด LINE userId ของคนที่ยืนยันแล้วเป็นกลุ่มเป้าหมายแบบ "อัปโหลด ID ผู้ใช้" (ไม่มีขั้นต่ำ 50 คน) — ทำทุกชั่วโมงพร้อม Dashboard
+// • คนใหม่: เพิ่มเข้ากลุ่มเดิมทันที
+// • มีคนต้องออก (เช่น นักศึกษา → ศิษย์เก่า): LINE ลบคนออกจากกลุ่มไม่ได้ → สร้างกลุ่มใหม่แทนตอนตี 1–5
+//   (ไม่ลบกลุ่มระหว่างวัน เผื่อเจ้าหน้าที่ตั้งเวลาบรอดแคสต์ไว้) หรือทันทีเมื่อกดเมนูเอง
+// • กลุ่มแบบอัปโหลดหมดอายุ 180 วัน → สร้างใหม่เมื่ออายุเกิน 150 วัน
+// รายชื่อที่อัปโหลดแล้วเก็บในแท็บซ่อน LineAudience ของไฟล์หลัก (ไฟล์ PDPA)
+const LINE_AUD = { students: 'UBS MBA · นักศึกษาปัจจุบัน (ยืนยันแล้ว)', alumni: 'UBS MBA · ศิษย์เก่า (ยืนยันแล้ว)' };
+const LINE_AUD_API = 'https://api.line.me/v2/bot/audienceGroup';
+const LINE_AUD_RENEW_DAYS = 150;
+const LINE_AUD_CHUNK = 10000;
+
+function audSheet_() {
+  const ss = db_();
+  let sh = ss.getSheetByName('LineAudience');
+  if (!sh) {
+    sh = ss.insertSheet('LineAudience');
+    sh.getRange(1, 1, 1, 2).setValues([['กลุ่ม', 'LINE userId ที่อัปโหลดแล้ว']]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    try { sh.hideSheet(); } catch (err) { /* ซ่อนไม่ได้ก็ใช้ได้ */ }
+  }
+  return sh;
+}
+
+function createLineAudience_(g, ids) {
+  const note = 'อัปเดตอัตโนมัติ ' + nowStr_();
+  const res = lineApi_(LINE_AUD_API + '/upload', { description: LINE_AUD[g], uploadDescription: note, audiences: ids.slice(0, LINE_AUD_CHUNK).map(id => ({ id: id })) });
+  for (let i = LINE_AUD_CHUNK; i < ids.length; i += LINE_AUD_CHUNK) {
+    lineApi_(LINE_AUD_API + '/upload', { audienceGroupId: res.audienceGroupId, uploadDescription: note, audiences: ids.slice(i, i + LINE_AUD_CHUNK).map(id => ({ id: id })) }, 'put');
+  }
+  return { id: res.audienceGroupId, created: Number(res.created) || Math.floor(Date.now() / 1000) };
+}
+
+// hour: ใส่ได้เพื่อทดสอบ (ปกติใช้เวลาปัจจุบัน)
+function syncLineAudiences(force, hour) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return [];
+  const out = [];
+  try {
+    let state = {};
+    try { state = JSON.parse(prop_('LINE_AUDIENCES') || '{}'); } catch (err) { state = {}; }
+    const sh = audSheet_();
+    const up = {};
+    Object.keys(LINE_AUD).forEach(g => { up[g] = {}; });
+    sh.getDataRange().getValues().slice(1).forEach(r => { const g = str_(r[0]), u = str_(r[1]); if (up[g] && u) up[g][u] = true; });
+    const h = hour == null ? Number(Utilities.formatDate(new Date(), TZ, 'HH')) : hour;
+    const night = h >= 1 && h <= 5;
+    let changed = false;
+    Object.keys(LINE_AUD).forEach(g => {
+      const cur = recipients_(g).filter((u, i, a) => /^U\w+$/.test(u) && a.indexOf(u) === i);
+      let a = state[g];
+      const removed = Object.keys(up[g]).some(u => cur.indexOf(u) < 0);
+      const old = a && (Date.now() / 1000 - Number(a.created || 0)) > LINE_AUD_RENEW_DAYS * 86400;
+      if (!cur.length) { out.push(AUDIENCE[g] + ': ยังไม่มีคนยืนยัน (ยังไม่สร้างกลุ่ม)'); return; }
+      const add = cur.filter(u => !up[g][u]);
+      if (a && !((removed || old) && (force || night))) {
+        try {
+          for (let i = 0; i < add.length; i += LINE_AUD_CHUNK) {
+            lineApi_(LINE_AUD_API + '/upload', { audienceGroupId: a.id, uploadDescription: 'เพิ่มอัตโนมัติ ' + nowStr_(), audiences: add.slice(i, i + LINE_AUD_CHUNK).map(id => ({ id: id })) }, 'put');
+          }
+          add.forEach(u => { up[g][u] = true; });
+          if (add.length) changed = true;
+          out.push(AUDIENCE[g] + ': ' + cur.length + ' คน' + (add.length ? ' (เพิ่ม ' + add.length + ')' : '') + (removed ? ' — มีคนต้องออก จะสร้างกลุ่มใหม่คืนนี้' : ''));
+          return;
+        } catch (err) {
+          log_('audience_error', '', 'add ' + g + ': ' + String(err).slice(0, 300)); // กลุ่มถูกลบ/หมดอายุ → สร้างใหม่
+          a = null;
+        }
+      }
+      const made = createLineAudience_(g, cur);
+      if (a && a.id) { try { lineApi_(LINE_AUD_API + '/' + a.id, undefined, 'delete'); } catch (err) { log_('audience_error', '', 'delete ' + a.id + ': ' + String(err).slice(0, 200)); } }
+      state[g] = made;
+      up[g] = {};
+      cur.forEach(u => { up[g][u] = true; });
+      changed = true;
+      log_('audience_sync', '', LINE_AUD[g] + ' → ' + cur.length + ' คน (กลุ่มใหม่ ' + made.id + ')');
+      out.push(AUDIENCE[g] + ': ' + cur.length + ' คน (สร้างกลุ่มใหม่)');
+    });
+    if (changed) {
+      const rows = [['กลุ่ม', 'LINE userId ที่อัปโหลดแล้ว']];
+      Object.keys(up).forEach(g => Object.keys(up[g]).forEach(u => rows.push([g, u])));
+      sh.clearContents();
+      sh.getRange(1, 1, rows.length, 2).setValues(rows);
+      PropertiesService.getScriptProperties().setProperty('LINE_AUDIENCES', JSON.stringify(state));
+    }
+  } finally { lock.releaseLock(); }
+  return out;
+}
+
+/** เมนูชีต: อัปเดตกลุ่มเป้าหมายในแอป LINE OA ทันที */
+function syncLineAudiencesNow() {
+  const out = syncLineAudiences(true);
+  const msg = 'อัปเดตกลุ่มเป้าหมายแล้ว ✅\n' + out.join('\n') +
+    '\n\nในแอป/เว็บ LINE OA: สร้างบรอดแคสต์ → ผู้รับ "ระบุ" → กลุ่มเป้าหมาย → เลือก\n• ' + LINE_AUD.students + '\n• ' + LINE_AUD.alumni +
+    '\n(ระบบอัปเดตกลุ่มเองทุกชั่วโมง)';
+  try { SpreadsheetApp.getUi().alert(msg); } catch (err) { /* editor */ }
+  return msg;
 }

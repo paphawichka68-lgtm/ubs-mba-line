@@ -97,6 +97,13 @@ const ctx = {
       if (url.includes('/v2/bot/profile/')) return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ displayName: 'Staff ' + url.split('/').pop().slice(2) }) };
       if (url.includes('/insight/followers')) return { getResponseCode: () => 200, getContentText: () => '{"status":"ready","followers":120,"targetedReaches":100,"blocks":4}' };
       if (url.includes('api-data.line.me')) { const bytes = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]; return { getResponseCode: () => 200, getContentText: () => '', getBlob: () => ({ getBytes: () => bytes, getContentType: () => 'image/jpeg' }) }; }
+      if (url.includes('/v2/bot/audienceGroup')) {
+        const m = String(opts.method || 'post').toLowerCase(), body = opts.payload ? JSON.parse(opts.payload) : null;
+        (sent.aud = sent.aud || []).push({ url, method: m, body });
+        if (m === 'put' && body.audienceGroupId === 999) return { getResponseCode: () => 400, getContentText: () => '{"message":"AUDIENCE_GROUP_NOT_FOUND"}' };
+        if (m === 'post') return { getResponseCode: () => 202, getContentText: () => JSON.stringify({ audienceGroupId: 5000 + sent.aud.length, type: 'UPLOAD', created: Math.floor(Date.now() / 1000) }) };
+        return { getResponseCode: () => 202, getContentText: () => '{}' };
+      }
       if (url.endsWith('/quota')) return { getResponseCode: () => 200, getContentText: () => '{"type":"limited","value":300}' };
       if (url.endsWith('/quota/consumption')) return { getResponseCode: () => 200, getContentText: () => '{"totalUsage":12}' };
       sent.line.push({ url, body: JSON.parse(opts.payload), auth: opts.headers && opts.headers.Authorization, method: opts.method });
@@ -524,7 +531,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ctx.splitContentSheet();
   const B = books[props.CONTENT_SHEET_ID];
   ok(B && B !== spreadsheet, 'content spreadsheet created');
-  ok(['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings', 'Admins'].every(n => B.getSheetByName(n)) && !B.getSheetByName('Sheet1'), 'content tabs in new file');
+  ok(['FAQ', 'Announcements', 'Contacts', 'Programs', 'Settings'].every(n => B.getSheetByName(n)) && !B.getSheetByName('Admins') && !B.getSheetByName('Sheet1'), 'content tabs in new file');
   ok(Object.keys(sheets).sort().join() === 'Config,Events,Log,Students', 'main file keeps only Students/Config/Log/Events');
   ok(B._sheets.Announcements._data.length === annCount, 'announcements moved intact');
   ok(!sheets.Config._data.some(r => r[0] === 'OFFICE_PHONE') && B._sheets.Settings._data.find(r => r[0] === 'OFFICE_PHONE')[1] === officeBefore, 'office settings moved to Settings');
@@ -602,7 +609,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
 
   // --- admin pairing via sheet menu ---
   hook([textEv('แอดมิน', 'U_admin')], props.WEBHOOK_KEY);
-  ok(/สำหรับเจ้าหน้าที่/.test(lastReply().messages[0].text) && !lastReply().messages[0].text.includes('U_admin'), 'non-admin: no menu, no userId shown');
+  ok(/เจ้าหน้าที่ MBA จะตอบกลับในแชทนี้/.test(lastReply().messages[0].text) && lastReply().messages[0].quickReply && !lastReply().messages[0].text.includes('U_admin'), 'non-admin typing แอดมิน: told staff will reply in chat (no menu, no userId)');
   ok(sheets.Log._data.some(r => r[1] === 'admin_request' && r[2] === 'U_admin'), 'admin request logged');
   hook([pbEv('adm:new', 'U_admin')], props.WEBHOOK_KEY);
   ok(!cache['adm:U_admin'], 'non-admin postback ignored');
@@ -779,35 +786,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(r.ok && r.state === 'verified' && api('status').state === 'verified', 'pending/rejected alumni can verify as current student');
   verifyAs = { sub: 'U_alice', name: 'Alice' };
 
-  // --- staff grant LINE admin from the content file (Admins tab) ---
   const CB = books[props.CONTENT_SHEET_ID];
-  const adm = CB._sheets.Admins;
-  ctx.setConfigValue_('ADMIN_LINE_IDS', 'U_admin');
-  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
-  const code = (/รหัส (\d{6})/.exec(lastReply().messages[0].text) || [])[1];
-  ok(code && /แท็บ Admins/.test(lastReply().messages[0].text), 'non-admin gets a 6-digit code + where to ask');
-  let ar = adm._data.findIndex(x => x[2] === code);
-  ok(ar > 0 && adm._data[ar][1] === 'Staff staff2' && adm._data[ar][3] === false, 'request row in content Admins tab (name + code, unticked)');
-  ok(!JSON.stringify(adm._data).includes('U_staff2'), 'LINE userId not written to the staff sheet');
-  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
-  ok(adm._data.filter(x => x[2] === code).length === 1 && (/รหัส (\d{6})/.exec(lastReply().messages[0].text) || [])[1] === code, 'repeat request keeps one row + same code');
-  const admEdit = row => ctx.onContentEdit({ range: { getSheet: () => adm, getRow: () => row, getColumn: () => 4, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
-  b0 = sent.line.length;
-  adm._data[ar][3] = true; admEdit(ar + 1);
-  ok(G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2') && /เป็นผู้ดูแลแล้ว/.test(adm._data[ar][4]), 'tick อนุญาต → LINE admin');
-  ok(sent.line.slice(b0).some(x => x.body.to === 'U_staff2' && /คุณเป็นผู้ดูแล/.test(JSON.stringify(x.body))), 'new admin told in chat');
-  hook([textEv('แอดมิน', 'U_staff2')], props.WEBHOOK_KEY);
-  ok(lastReply().messages[0].altText === 'เมนูผู้ดูแล UBS MBA', 'ticked staff gets admin menu');
-  ok(G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_admin'), 'existing admins kept');
-  adm._data[ar][3] = false; admEdit(ar + 1);
-  ok(!G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2') && G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_admin') && /ปิดสิทธิ์/.test(adm._data[ar][4]), 'untick → admin removed, others kept');
-  adm._data.push(['', 'ปลอม', '999999', true, '']); admEdit(adm._data.length);
-  ok(/ไม่พบรหัส/.test(adm._data[adm._data.length - 1][4]) && !/999999/.test(G.getConfig_().ADMIN_LINE_IDS), 'unknown code does nothing');
-  ctx.onContentEdit({ range: { getSheet: () => adm, getRow: () => ar + 1, getColumn: () => 2, getNumRows: () => 1, getNumColumns: () => 1 }, source: { toast() {} } });
-  ok(!G.getConfig_().ADMIN_LINE_IDS.split(',').includes('U_staff2'), 'editing other columns does not change rights');
-  for (let i = 0; i < 40; i++) hook([textEv('แอดมิน', 'U_spam' + i)], props.WEBHOOK_KEY);
-  ok(adm._data.filter(x => x[3] === false).length <= 30, 'pending admin requests capped (anti-spam)');
-
   // --- live sheet migration: "ส่งถึง" dropdown → two ticks before แสดง ---
   const legacy = makeSheet('Announcements', {});
   legacy._data.push(['วันที่', 'หัวข้อ', 'รายละเอียด', 'ลิงก์', 'ลิงก์รูป (https)', 'แสดง', 'ส่งเข้า LINE เมื่อ', 'ที่มา (ไฟล์ Drive)', 'ส่งถึง'],
@@ -817,6 +796,46 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(LH.indexOf('ส่งนักศึกษาปัจจุบัน') === 5 && LH.indexOf('ส่งศิษย์เก่า') === 6 && LH.indexOf('แสดง') === 7 && LH.indexOf('ส่งถึง') < 0, 'ticks inserted before แสดง, ส่งถึง removed');
   ok(JSON.stringify(legacy._data.slice(1).map(x => [x[5], x[6], x[7]])) === JSON.stringify([[false, true, true], [true, true, false], [false, false, true]]), 'old choices converted, แสดง kept');
   ok(ctx.ensureAudienceCols_(legacy) === false && legacy._data[0].length === LH.length, 'migration is idempotent');
+
+  // --- LINE OA audiences (pick recipients when broadcasting in the LINE OA app) ---
+  delete props.LINE_AUDIENCES; delete sheets.LineAudience; sent.aud = [];
+  const audIds = g => G.readRows_('Students').filter(x => x.status === (g === 'alumni' ? 'ศิษย์เก่า' : 'ยืนยันแล้ว') && x.line_user_id).map(x => x.line_user_id).sort();
+  let audOut = ctx.syncLineAudiences(false, 12);
+  const creates = sent.aud.filter(x => x.method === 'post');
+  ok(creates.length === 2 && creates.some(x => /นักศึกษาปัจจุบัน/.test(x.body.description)) && creates.some(x => /ศิษย์เก่า/.test(x.body.description)), 'two audiences created (students, alumni)');
+  const alumCreate = creates.find(x => /ศิษย์เก่า/.test(x.body.description));
+  ok(JSON.stringify(alumCreate.body.audiences.map(a => a.id).sort()) === JSON.stringify(audIds('alumni')), 'alumni audience = verified alumni ids');
+  ok(sent.aud.every(x => x.url.startsWith('https://api.line.me/v2/bot/audienceGroup')), 'JSON audience endpoints on api.line.me');
+  const audState = JSON.parse(props.LINE_AUDIENCES);
+  ok(audState.students.id && audState.alumni.id && sheets.LineAudience && audOut.length === 2, 'audience ids saved + uploaded list kept in main file');
+  sent.aud = [];
+  ctx.syncLineAudiences(false, 12);
+  ok(sent.aud.length === 0, 'no change → no LINE calls');
+  // a current student becomes alumni: alumni gets an add now, students audience rebuilt only at night
+  const stD = sheets.Students._data, stH = stD[0], stI = stD.findIndex(x => x.includes('U_alice'));
+  stD[stI][stH.indexOf('สถานะ')] = 'ศิษย์เก่า';
+  audOut = ctx.syncLineAudiences(false, 12);
+  ok(sent.aud.length === 1 && sent.aud[0].method === 'put' && sent.aud[0].body.audienceGroupId === audState.alumni.id && sent.aud[0].body.audiences[0].id === 'U_alice', 'new alumnus added to existing alumni audience');
+  ok(audOut.some(x => /สร้างกลุ่มใหม่คืนนี้/.test(x)), 'removal waits for the night');
+  sent.aud = [];
+  ctx.syncLineAudiences(false, 3);
+  ok(sent.aud.some(x => x.method === 'post' && /นักศึกษาปัจจุบัน/.test(x.body.description) && !x.body.audiences.some(a => a.id === 'U_alice')) && sent.aud.some(x => x.method === 'delete' && x.url.endsWith('/' + audState.students.id)), 'night: students audience rebuilt without alumnus, old one deleted');
+  ok(!sent.aud.some(x => x.method === 'delete' && x.url.endsWith('/' + audState.alumni.id)), 'alumni audience untouched');
+  // expiring audience renewed; deleted audience re-created
+  const st2 = JSON.parse(props.LINE_AUDIENCES);
+  st2.alumni.created = Math.floor(Date.now() / 1000) - 151 * 86400; props.LINE_AUDIENCES = JSON.stringify(st2);
+  sent.aud = [];
+  ctx.syncLineAudiences(false, 4);
+  ok(sent.aud.some(x => x.method === 'post' && /ศิษย์เก่า/.test(x.body.description)), 'audience older than 150 days renewed at night');
+  const st3 = JSON.parse(props.LINE_AUDIENCES); st3.alumni.id = 999; props.LINE_AUDIENCES = JSON.stringify(st3);
+  stD[stI][stH.indexOf('สถานะ')] = 'ยืนยันแล้ว';
+  { const j = stD.findIndex(x => x.includes('U_auto')); stD[j][stH.indexOf('สถานะ')] = 'ศิษย์เก่า'; }
+  sheets.LineAudience._data.splice(sheets.LineAudience._data.findIndex(r => r[1] === 'U_auto'), 1);
+  sent.aud = [];
+  ctx.syncLineAudiences(false, 12);
+  ok(sent.aud.some(x => x.method === 'put' && x.body.audienceGroupId === 999) && sent.aud.some(x => x.method === 'post' && /ศิษย์เก่า/.test(x.body.description)), 'audience deleted in LINE OA → re-created');
+  const msgAud = ctx.syncLineAudiencesNow();
+  ok(/กลุ่มเป้าหมาย/.test(msgAud) && /UBS MBA · ศิษย์เก่า/.test(msgAud), 'menu explains where to pick the audience in LINE OA');
 
   // --- upgrade puts ALUMNI_APPROVAL in the staff Settings tab ---
   const setD = CB._sheets.Settings._data;
