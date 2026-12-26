@@ -803,6 +803,7 @@ ok(put && put.method === 'put' && put.body.endpoint.endsWith('?key=' + props.WEB
   ok(D._sheets.d_actions._data.some(r => r[2] === 'FAQ') && D._sheets.d_actions._data.some(r => r[2] === 'เมนู' && r[3] === 'คำถาม (FAQ)'), 'menu topics + FAQ questions');
   const DB = D._sheets.Dashboard._data;
   ok(DB[11][17] === 120 && DB[14][17] === 2 && /^อัปเดต \d+ \S+ 25\d\d \d\d:\d\d น\.$/.test(DB[1][15]), 'snapshot (friends 120, alumni 2) + Thai update time');
+  ok(DB[14][15] === 'ศิษย์เก่ายืนยันแล้ว' && !(DB[15] || [])[15] && !(DB[15] || [])[17] && !JSON.stringify(DB).includes('ศิษย์เก่ารออนุมัติ"'), 'snapshot has 4 rows (no alumni-pending row)');
   ok(D._sheets.calc._data[0][1] instanceof Date && /SWITCH\(B2/.test(D._sheets.calc._data[2][1]), 'calc: data date + period formula');
   ok(/d_users!/.test(DB[5][1]) && /SUMIFS\(d_daily!/.test(DB[5][5]) && DB[5][15] === '30 วันล่าสุด' && DB[8][15] === 'ทุกกลุ่ม', 'KPI formulas + default filters');
   ok(!D._refErr, 'every formula names a tab that already exists (no #REF!)');

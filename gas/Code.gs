@@ -2066,7 +2066,7 @@ function statsOf_(events, days) {
 //  • แท็บ รายละเอียด = คำถาม FAQ ยอดนิยม + ข้อความที่บอทตอบไม่ได้ทั้งหมด (ตามตัวกรองเดียวกัน)
 //  • แท็บซ่อน d_daily / d_actions / d_unans / d_users = ตัวเลขรวมรายวัน (ไม่มี userId) เขียนใหม่ทุกชั่วโมง · calc = สูตรช่วยคำนวณ
 // หน้าตาสร้างครั้งเดียว (เปลี่ยน DASH_LAYOUT เพื่อสร้างใหม่) — ทุกชั่วโมงเขียนแค่ข้อมูล + ภาพรวมตอนนี้ + เวลาอัปเดต
-const DASH_LAYOUT = '14';
+const DASH_LAYOUT = '15';
 const DASH_PERIODS = [['7 วันล่าสุด', 7], ['30 วันล่าสุด', 30], ['90 วันล่าสุด', 90], ['1 ปีล่าสุด', 365]];
 const DASH_GROUPS = ['student', 'alumni', 'pending', 'guest'];
 const DASH_ALL = 'ทุกกลุ่ม';
@@ -2170,7 +2170,7 @@ function refreshDashboardNow_() {
     if (f && f.status === 'ready') { friends = f.followers; blocks = f.blocks; }
   } catch (err) { /* ไม่มีสิทธิ์ insight ก็ข้าม */ }
   const dash = ss.getSheetByName('Dashboard');
-  [friends, blocks, cnt(STATUS_OK), cnt(STATUS_ALUMNI), cnt(STATUS_PENDING)].forEach((v, i) => dash.getRange(DASH_CELL.snapRow + i, DASH_CELL.snapCol).setValue(v));
+  [friends, blocks, cnt(STATUS_OK), cnt(STATUS_ALUMNI)].forEach((v, i) => dash.getRange(DASH_CELL.snapRow + i, DASH_CELL.snapCol).setValue(v));
   dash.getRange(DASH_CELL.updated).setValue('อัปเดต ' + thDateTime_(new Date()));
   ss.getSheetByName('calc').getRange('B1').setValue(Utilities.parseDate(Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), TZ, 'yyyy-MM-dd'));
   return ss.getUrl();
@@ -2320,7 +2320,8 @@ function buildDashboard_(sh) {
   pick('P5:R5', 'P6:R6', 'ช่วงเวลา', DASH_PERIODS.map(p => p[0]), '30 วันล่าสุด');
   pick('P8:R8', 'P9:R9', 'กลุ่มผู้ใช้', [DASH_ALL].concat(DASH_GROUPS.map(g => GROUP_TH[g])), DASH_ALL);
   R('P11:R11').merge().setValue('ภาพรวมตอนนี้').setFontSize(10).setFontWeight('bold').setFontColor(DASH.navy);
-  ['เพื่อนใน LINE OA', 'บล็อกสะสม', 'นักศึกษายืนยันแล้ว', 'ศิษย์เก่ายืนยันแล้ว', 'ศิษย์เก่ารออนุมัติ'].forEach((t, i) => {
+  // ไม่มี "ศิษย์เก่ารออนุมัติ": ศิษย์เก่ายืนยันอัตโนมัติ เลยเป็น 0 แทบตลอด และผู้ดูแลเห็นจำนวนรอบนปุ่มอนุมัติในเมนูแอดมินของ LINE อยู่แล้ว
+  ['เพื่อนใน LINE OA', 'บล็อกสะสม', 'นักศึกษายืนยันแล้ว', 'ศิษย์เก่ายืนยันแล้ว'].forEach((t, i) => {
     const r = DASH_CELL.snapRow + i;
     R('P' + r + ':Q' + r).merge().setValue(t).setFontColor(DASH.text);
     sh.getRange(r, DASH_CELL.snapCol).setHorizontalAlignment('right').setFontWeight('bold').setFontColor(DASH.navy).setNumberFormat('#,##0');
